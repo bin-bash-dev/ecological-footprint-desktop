@@ -6,7 +6,7 @@ import subprocess
 
 
 def run(command, capture=True):
-    return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE if capture else None)
+    return subprocess.run(command, check=True, text=True, encoding="utf-8", stdout=subprocess.PIPE if capture else None)
 
 
 def main():
@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--notes", type=Path, required=True)
     parser.add_argument("assets", nargs="+", type=Path)
     args = parser.parse_args()
-    existing = subprocess.run(["gh", "release", "view", args.tag, "--repo", args.repo, "--json", "assets,url"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    existing = subprocess.run(["gh", "release", "view", args.tag, "--repo", args.repo, "--json", "assets,url"], text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if existing.returncode == 0:
         release = json.loads(existing.stdout)
     else:

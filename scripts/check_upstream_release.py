@@ -36,7 +36,7 @@ def revision_for(candidate_version, locked_version, current_revision):
 
 
 def git(upstream, *arguments):
-    return subprocess.check_output(["git", "-C", str(upstream), *arguments], text=True).strip()
+    return subprocess.check_output(["git", "-C", str(upstream), *arguments], text=True, encoding="utf-8").strip()
 
 
 def version_at(upstream, revision):
@@ -46,7 +46,7 @@ def version_at(upstream, revision):
 
 
 def release_exists(repo, tag):
-    result = subprocess.run(["gh", "release", "view", tag, "--repo", repo, "--json", "url"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(["gh", "release", "view", tag, "--repo", repo, "--json", "url"], text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode == 0:
         return True, json.loads(result.stdout)["url"]
     if "release not found" in result.stderr.lower() or "not found" in result.stderr.lower():
@@ -76,7 +76,7 @@ def check(args):
     version = f"{candidate_version}-r{revision}"
     tag = "v" + version
     exists, url = release_exists(args.repo, tag)
-    remote_tag = subprocess.check_output(["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], cwd=args.root, text=True).strip()
+    remote_tag = subprocess.check_output(["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], cwd=args.root, text=True, encoding="utf-8").strip()
     if exists and not remote_tag:
         raise RuntimeError(f"release exists without its immutable tag: {tag}")
     recovery = bool(remote_tag and not exists)

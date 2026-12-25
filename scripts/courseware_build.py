@@ -562,7 +562,7 @@ def installed_font_families() -> dict[str, str]:
     else:
         fc_list = shutil.which("fc-list")
         if fc_list:
-            result = subprocess.run([fc_list, "--format=%{family}\n"], capture_output=True, text=True, check=False)
+            result = subprocess.run([fc_list, "--format=%{family}\n"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
             for line in result.stdout.splitlines():
                 for family in line.split(","):
                     family = family.strip()

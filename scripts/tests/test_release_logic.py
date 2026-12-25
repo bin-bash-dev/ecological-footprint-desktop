@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from check_upstream_release import read_version, revision_for, semver_key
 
@@ -36,6 +38,13 @@ class ReleaseLogicTests(unittest.TestCase):
     def test_non_positive_revision_fails(self):
         with self.assertRaises(RuntimeError):
             revision_for("1.0.0", "1.0.0", 0)
+
+    @patch("check_upstream_release.subprocess.check_output")
+    def test_git_output_is_decoded_as_utf8(self, check_output):
+        from check_upstream_release import git
+        check_output.return_value = "abc123\n"
+        self.assertEqual(git(Path("upstream"), "rev-parse", "HEAD"), "abc123")
+        self.assertEqual(check_output.call_args.kwargs["encoding"], "utf-8")
 
 
 if __name__ == "__main__":

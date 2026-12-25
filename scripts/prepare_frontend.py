@@ -110,7 +110,7 @@ def upstream_metadata(upstream, revision_file):
     revision = int(revision_file.read_text(encoding="utf-8").strip())
     if revision < 1:
         raise RuntimeError("desktop revision must be a positive integer")
-    sha = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip()
+    sha = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True, encoding="utf-8").strip()
     return {
         "version": f"{version}-r{revision}",
         "revision": revision,
