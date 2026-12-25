@@ -45,9 +45,9 @@ jobs:
           export PATH="$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PATH"
           python scripts/prepare_frontend.py --renderer libreoffice
           go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version 0.0.0-ci
-     - name: Check real courseware in Edge
-       shell: bash
-       run: node web/tests/browser_check.js
+      - name: Check real courseware in Edge
+        shell: bash
+        run: node web/tests/browser_check.js
       - name: Play both generated decks to completion
         shell: bash
         run: node web/tests/real_courseware_check.js

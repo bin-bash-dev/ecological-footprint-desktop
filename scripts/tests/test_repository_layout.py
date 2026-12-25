@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import unittest
 
 
@@ -18,6 +19,31 @@ class RepositoryLayoutTests(unittest.TestCase):
         for workflow in (ROOT / ".github/workflows").glob("*.yml"):
             with self.subTest(workflow=workflow.name):
                 self.assertIn("go-version: '1.27.3'", workflow.read_text(encoding="utf-8"))
+
+    def test_workflow_steps_have_consistent_indentation(self):
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
+                if re.match(r"^\s+- (name|uses|id):", line):
+                    with self.subTest(workflow=workflow.name, line=number):
+                        self.assertEqual(len(line) - len(line.lstrip(" ")), 6)
+                if re.match(r"^\s+(shell|run|working-directory):", line):
+                    with self.subTest(workflow=workflow.name, line=number):
+                        self.assertEqual(len(line) - len(line.lstrip(" ")), 8)
+
+    def test_workflow_block_scalars_keep_content_indented(self):
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            lines = workflow.read_text(encoding="utf-8").splitlines()
+            for index, line in enumerate(lines):
+                if not re.match(r"^\s+run: \|$", line):
+                    continue
+                parent_indent = len(line) - len(line.lstrip(" "))
+                for content_index in range(index + 1, len(lines)):
+                    content = lines[content_index]
+                    indent = len(content) - len(content.lstrip(" "))
+                    if content.strip() and indent <= parent_indent:
+                        break
+                    with self.subTest(workflow=workflow.name, line=content_index + 1):
+                        self.assertTrue(not content.strip() or indent > parent_indent)
 
     def test_courseware_contains_no_build_tool_binaries(self):
         allowed = {".pptx"}
