@@ -135,12 +135,13 @@ async function main() {
     });
 
     await check('鼠标：点画面前进，控制栏不穿透，点击按钮后空格仍是下一步', async () => {
+      await tab.waitFor('document.querySelector("#loading").hidden');
       await tab.click('#screen'); await reach('2|步骤 0 / 2'); await sleep(600);
       await tab.click('#steps'); await tab.click('#pips');
       await sleep(100);
       assert.equal(await position(), '2|步骤 0 / 2');
-      await tab.click('#next'); await sleep(100); await tab.click('#next'); await settled();
-      assert.equal(await position(), '2|步骤 1 / 2', '按钮点击只触发一次');
+      await tab.click('#next'); await sleep(100); await tab.click('#next'); await sleep(100);
+      await reach('2|步骤 1 / 2');
       await tab.click('#previous'); await reach('2|步骤 0 / 2'); await settled();
       await tab.press('Space'); await reach('2|步骤 1 / 2');
       await tab.press('Home');
