@@ -31,6 +31,11 @@ TOOLS = {
     },
 }
 
+NOTO_FONT = {
+    "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+    "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+}
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -66,6 +71,27 @@ def extract_zip(archive, destination):
         bundle.extractall(destination)
 
 
+def install_noto_font(downloads):
+    archive = downloads / "NotoSansSC.ttf"
+    download(NOTO_FONT["url"], archive, NOTO_FONT["sha256"])
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        raise RuntimeError("LOCALAPPDATA is required for per-user font installation")
+    import ctypes
+    import winreg
+
+    target = Path(local_app_data) / "Microsoft/Windows/Fonts/NotoSansSC.ttf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists() or sha256(target) != NOTO_FONT["sha256"]:
+        shutil.copy2(archive, target)
+    key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
+    with key:
+        winreg.SetValueEx(key, "Noto Sans SC (TrueType)", 0, winreg.REG_SZ, str(target))
+    if ctypes.windll.gdi32.AddFontResourceW(str(target)) < 1:
+        raise RuntimeError(f"AddFontResourceW failed for {target}")
+    return str(target)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Install hash-pinned portable courseware build tools")
     parser.add_argument("--destination", type=Path, default=ROOT / "build/tools")
@@ -91,6 +117,7 @@ def main():
         if not binary.exists():
             raise RuntimeError(f"expected tool was not installed: {binary}")
         result[name] = str(binary)
+    result["notoSansSC"] = install_noto_font(downloads)
     print(json.dumps(result, ensure_ascii=False))
 
 
