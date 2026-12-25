@@ -19,6 +19,8 @@ class RepositoryLayoutTests(unittest.TestCase):
         for workflow in (ROOT / ".github/workflows").glob("*.yml"):
             with self.subTest(workflow=workflow.name):
                 self.assertIn("go-version: '1.27.3'", workflow.read_text(encoding="utf-8"))
+                self.assertIn('export PATH="$PATH:$PWD/build/tools/libreoffice/program', workflow.read_text(encoding="utf-8"))
+                self.assertIn("assert 'libreoffice' not in sys.executable.lower()", workflow.read_text(encoding="utf-8"))
 
     def test_workflow_steps_have_consistent_indentation(self):
         for workflow in (ROOT / ".github/workflows").glob("*.yml"):
@@ -37,13 +39,16 @@ class RepositoryLayoutTests(unittest.TestCase):
                 if not re.match(r"^\s+run: \|$", line):
                     continue
                 parent_indent = len(line) - len(line.lstrip(" "))
+                block_indent = None
                 for content_index in range(index + 1, len(lines)):
                     content = lines[content_index]
                     indent = len(content) - len(content.lstrip(" "))
                     if content.strip() and indent <= parent_indent:
                         break
+                    if content.strip() and block_indent is None:
+                        block_indent = indent
                     with self.subTest(workflow=workflow.name, line=content_index + 1):
-                        self.assertTrue(not content.strip() or indent > parent_indent)
+                        self.assertTrue(not content.strip() or (block_indent is not None and indent >= block_indent))
 
     def test_courseware_contains_no_build_tool_binaries(self):
         allowed = {".pptx"}

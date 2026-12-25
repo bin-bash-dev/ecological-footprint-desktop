@@ -95,7 +95,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PATH"
+          export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin"
+          python -c "import sys; print(sys.executable); assert 'libreoffice' not in sys.executable.lower()"
           python scripts/prepare_frontend.py --renderer libreoffice
       - name: Build the single Windows executable
         shell: bash

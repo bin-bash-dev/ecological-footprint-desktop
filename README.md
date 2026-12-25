@@ -26,12 +26,12 @@ git submodule update --init --recursive
 python scripts/install_courseware_tools.py
 ```
 
-课件工具下载地址和 SHA-256 固定在 `scripts/install_courseware_tools.py`；安装只发生在 `build/tools/`，不改系统环境。LibreOffice、Poppler 与 libwebp 是构建依赖，不会交付给最终用户。
+课件工具下载地址和 SHA-256 固定在 `scripts/install_courseware_tools.py`。便携工具放在 `build/tools/`；Noto Sans SC 另按 OFL 许可安装到当前用户字体目录并注册到 HKCU，无需管理员权限，不修改系统级字体或代理配置。LibreOffice、Poppler、libwebp 和构建字体都不会作为运行时依赖交付。
 
 在 Windows Bash 中构建：
 
 ```bash
-export PATH="$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PATH"
+export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin"
 python scripts/prepare_frontend.py --renderer libreoffice
 go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version 1.0.0-r1
 ```
