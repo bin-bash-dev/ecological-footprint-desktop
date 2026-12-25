@@ -139,9 +139,9 @@ jobs:
           set -euo pipefail
           git fetch origin main
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if ! git diff --quiet -- upstream/ecological-footprint desktop-revision.txt; then
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git add upstream/ecological-footprint desktop-revision.txt
             git commit -m "chore: track ecological-footprint $UPSTREAM_VERSION"
             git push origin HEAD:main

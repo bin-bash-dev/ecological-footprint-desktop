@@ -1,4 +1,5 @@
 import unittest
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,6 +35,16 @@ class ReleaseLogicTests(unittest.TestCase):
 
     def test_semver_compares_numeric_components(self):
         self.assertGreater(semver_key("1.10.0"), semver_key("1.9.9"))
+
+    def test_revision_write_preserves_unchanged_crlf_file(self):
+        from check_upstream_release import write_revision
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "desktop-revision.txt"
+            path.write_bytes(b"1\r\n")
+            write_revision(path, 1)
+            self.assertEqual(path.read_bytes(), b"1\r\n")
+            write_revision(path, 2)
+            self.assertEqual(path.read_bytes(), b"2\n")
 
     def test_non_positive_revision_fails(self):
         with self.assertRaises(RuntimeError):

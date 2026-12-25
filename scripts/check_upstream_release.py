@@ -93,6 +93,12 @@ def check(args):
     write_outputs(values)
 
 
+def write_revision(path, revision):
+    current = int(path.read_text(encoding="utf-8").strip())
+    if current != revision:
+        path.write_text(f"{revision}\n", encoding="utf-8", newline="\n")
+
+
 def materialize(args):
     upstream = args.root / "upstream/ecological-footprint"
     git(upstream, "fetch", "--depth", "1", "origin", args.upstream_sha)
@@ -100,7 +106,7 @@ def materialize(args):
     candidate_version = version_at(upstream, "HEAD")
     if candidate_version != args.upstream_version:
         raise RuntimeError("materialized upstream version does not match the checked candidate")
-    (args.root / "desktop-revision.txt").write_text(f"{args.revision}\n", encoding="utf-8")
+    write_revision(args.root / "desktop-revision.txt", args.revision)
 
 
 def main():
