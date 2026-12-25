@@ -1,0 +1,7 @@
+build/
+__pycache__/
+*.pyc
+.ptc-repl-*.js
+mygo.ts
+*.exe
+.DS_Store

@@ -1,0 +1,12 @@
+{
+  "name": "生态足迹课堂",
+  "slug": "ecological-footprint-classroom",
+  "identifier": "dev.binbash.ecologicalfootprint.classroom",
+  "version": "1.0.0-r1",
+  "copyright": "Copyright © 2026 bin-bash-dev",
+  "publisher": "bin-bash-dev",
+  "license": "MIT",
+  "main": "desktop",
+  "frontendDist": "build/frontend",
+  "out": "build/mygo"
+}

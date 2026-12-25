@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>生态足迹课堂</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="home" id="home">
+  <header class="home-header">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19c0-9 5-14 15-14 0 10-5 15-12 14"/><path d="M5 20c2-5 5-8 9-10"/></svg></span>
+    <h1>生态足迹课堂</h1>
+    <p class="build-info" id="build-info"></p>
+  </header>
+  <main class="home-main">
+    <section class="decks" aria-labelledby="decks-title">
+      <h2 id="decks-title">课件</h2>
+      <p class="home-alert" id="home-alert" role="alert" hidden></p>
+      <ul class="deck-list" id="deck-list"></ul>
+      <div class="deck-empty" id="deck-empty" hidden></div>
+    </section>
+    <section class="tool" aria-labelledby="tool-title">
+      <h2 id="tool-title">计算器</h2>
+      <a class="tool-link" id="open-calculator" href="calculator/index.html">
+        <img src="calculator/assets/ecological-footprint-diagram.png" alt="" width="1536" height="1024">
+        <span class="tool-action">打开计算器<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span>
+      </a>
+    </section>
+  </main>
+</div>
+
+<div class="player" id="player" role="region" aria-label="课件放映" hidden>
+  <div class="stage" id="stage" tabindex="-1">
+    <canvas id="screen" role="img"></canvas>
+    <div class="stage-panel" id="loading" hidden>
+      <p id="loading-text"></p>
+      <progress id="loading-progress" aria-labelledby="loading-text"></progress>
+    </div>
+    <div class="stage-panel stage-error" id="stage-error" role="alert" hidden>
+      <p class="stage-error-title" id="stage-error-title"></p>
+      <p class="stage-error-file" id="stage-error-file"></p>
+      <button type="button" class="control control-strong" id="retry">重新载入画面</button>
+    </div>
+    <p class="notice" id="notice" role="status"></p>
+  </div>
+  <div class="bar" id="bar" role="toolbar" aria-label="放映控制">
+    <div class="bar-side">
+      <button type="button" class="control" id="exit" aria-keyshortcuts="Escape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>返回目录</button>
+      <span class="bar-title" id="bar-title"></span>
+    </div>
+    <div class="bar-center">
+      <button type="button" class="control" id="previous" aria-keyshortcuts="ArrowLeft Backspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>上一步</button>
+      <label class="page-picker"><span class="sr-only">跳到页面</span><select id="page-select"></select></label>
+      <span class="steps" id="steps"><span class="steps-text" id="steps-text"></span><span class="pips" id="pips" aria-hidden="true"></span></span>
+      <button type="button" class="control control-strong" id="next" aria-keyshortcuts="Space ArrowRight">下一步<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div class="bar-side bar-end">
+      <button type="button" class="control" id="auto" aria-pressed="false" aria-keyshortcuts="A"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="icon-play" d="M8 5l11 7-11 7z"/><path class="icon-pause" d="M8 5v14M16 5v14"/></svg>自动播放</button>
+      <button type="button" class="control" id="fullscreen" aria-keyshortcuts="F"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span id="fullscreen-text">全屏</span></button>
+    </div>
+  </div>
+  <p class="sr-only" id="position" aria-live="polite"></p>
+</div>
+<noscript>需要启用 JavaScript 才能放映课件。</noscript>
+<script src="desktop-version.js"></script>
+<script src="courseware/catalog.js"></script>
+<script src="courseware_player.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

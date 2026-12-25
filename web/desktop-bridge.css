@@ -1,0 +1,14 @@
+.ef-desktop-return {
+  display: inline-flex; align-items: center; gap: .35em; flex: 0 0 auto;
+  min-height: 2.5em; padding: .4em .95em .4em .65em;
+  font-size: var(--fs-sm, 1.2rem); font-weight: 700; line-height: 1.2; white-space: nowrap; text-decoration: none;
+  color: var(--brand-ink, #0d4a2f); background: var(--brand-soft, #e2f2e9);
+  border: 1px solid var(--brand, #1b7a50); border-radius: var(--r-md, .625rem);
+}
+.ef-desktop-return:hover { color: var(--on-brand, #fff); background: var(--brand, #1b7a50); }
+.ef-desktop-return:focus-visible { outline: 3px solid var(--brand, #1b7a50); outline-offset: 2px; box-shadow: none; }
+.ef-desktop-return svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.ef-desktop-return-floating { position: fixed; left: 1rem; top: 1rem; z-index: 1000; }
+/* 1366 宽投影下为返回入口让出副标题的位置，避免顶栏折成两行 */
+@media (max-width: 95rem) { .ef-desktop-return ~ .brand p { display: none; } }
+@media print { .ef-desktop-return { display: none !important; } }

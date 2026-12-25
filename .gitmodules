@@ -1,0 +1,3 @@
+[submodule "vendor/ecological-footprint"]
+	path = upstream/ecological-footprint
+	url = https://github.com/bin-bash-dev/ecological-footprint.git

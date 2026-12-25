@@ -1,0 +1,159 @@
+name: Upstream release
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-desktop-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.release.outputs.build }}
+      recovery: ${{ steps.release.outputs.recovery }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      upstream_version: ${{ steps.release.outputs.upstream_version }}
+      upstream_sha: ${{ steps.release.outputs.upstream_sha }}
+      revision: ${{ steps.release.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/check_upstream_release.py check --repo ${{ github.repository }}
+
+  build:
+    if: needs.check.outputs.build == 'true'
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.check.outputs.tag }}
+      DESKTOP_VERSION: ${{ needs.check.outputs.version }}
+      UPSTREAM_VERSION: ${{ needs.check.outputs.upstream_version }}
+      UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
+      DESKTOP_REVISION: ${{ needs.check.outputs.revision }}
+      RECOVERY: ${{ needs.check.outputs.recovery }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Recover the exact tagged source
+        if: env.RECOVERY == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin tag "$RELEASE_TAG"
+          git checkout --detach "$RELEASE_TAG"
+          git submodule update --init --recursive
+      - name: Materialize the verified upstream candidate
+        if: env.RECOVERY != 'true'
+        shell: bash
+        run: python scripts/check_upstream_release.py materialize --upstream-sha "$UPSTREAM_SHA" --upstream-version "$UPSTREAM_VERSION" --revision "$DESKTOP_REVISION"
+      - name: Install hash-pinned courseware tools
+        shell: bash
+        run: python scripts/install_courseware_tools.py
+      - name: Run upstream calculator tests
+        working-directory: upstream/ecological-footprint/calculator
+        shell: bash
+        run: node --test
+      - name: Run desktop tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python -m unittest discover -s scripts/tests -p 'test_*.py'
+          node --test web/tests/*.test.js
+          go test ./desktop/...
+      - name: Convert courseware and stage frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PATH"
+          python scripts/prepare_frontend.py --renderer libreoffice
+     - name: Build the single Windows executable
+       shell: bash
+       run: go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version "$DESKTOP_VERSION"
+      - name: Verify browser and generated courseware behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          node web/tests/browser_check.js
+          node web/tests/real_courseware_check.js
+      - name: Package immutable release assets
+        shell: bash
+        run: python scripts/package_release.py --version "$DESKTOP_VERSION" --upstream-version "$UPSTREAM_VERSION" --upstream-sha "$UPSTREAM_SHA"
+      - name: Write release notes
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          notes = f'''# 生态足迹课堂 {os.environ['RELEASE_TAG']}
+
+- Windows 10/11 64 位便携版，所有计算器与课件资源均嵌入 exe。
+- 上游 ecological-footprint：{os.environ['UPSTREAM_VERSION']} (`{os.environ['UPSTREAM_SHA']}`)。
+- 需要可用的 Microsoft Edge WebView2 Runtime；无需 Office、Node、Python 或 Go。
+- 保留两份课件的逐步淡入动画，支持键盘、自动播放与全屏。
+- 本版本未进行代码签名；Windows 10 尚未实机验证。
+
+运行前请核对 `.sha256` 文件。
+'''
+          Path('build/release/notes.md').write_text(notes, encoding='utf-8')
+          PY
+      - name: Commit and tag only after all checks pass
+        if: env.RECOVERY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          if ! git diff --quiet -- upstream/ecological-footprint desktop-revision.txt; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add upstream/ecological-footprint desktop-revision.txt
+            git commit -m "chore: track ecological-footprint $UPSTREAM_VERSION"
+            git push origin HEAD:main
+          fi
+          if test -n "$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG")"; then
+            echo "Tag already exists; refusing to move it: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          git tag -a "$RELEASE_TAG" -m "生态足迹课堂 $RELEASE_TAG"
+          git push origin "$RELEASE_TAG"
+      - name: Publish one release and only missing assets
+        shell: bash
+        run: python scripts/publish_release.py --tag "$RELEASE_TAG" --repo "${{ github.repository }}" --notes build/release/notes.md build/release/*.exe build/release/*.sha256 build/release/*.pptx build/release/release-metadata.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ecological-footprint-classroom-${{ needs.check.outputs.version }}-windows-amd64
+          path: build/release/
+          if-no-files-found: ignore
+          retention-days: 14

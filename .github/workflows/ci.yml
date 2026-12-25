@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Install hash-pinned courseware tools
+        shell: bash
+        run: python scripts/install_courseware_tools.py
+      - name: Test upstream calculator
+        working-directory: upstream/ecological-footprint/calculator
+        shell: bash
+        run: node --test
+      - name: Test desktop code
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python -m unittest discover -s scripts/tests -p 'test_*.py'
+          node --test web/tests/*.test.js
+          go test ./desktop/...
+      - name: Build offline frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PATH"
+          python scripts/prepare_frontend.py --renderer libreoffice
+          go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version 0.0.0-ci
+     - name: Check real courseware in Edge
+       shell: bash
+       run: node web/tests/browser_check.js
+      - name: Play both generated decks to completion
+        shell: bash
+        run: node web/tests/real_courseware_check.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-browser-evidence
+          path: web/tests/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
