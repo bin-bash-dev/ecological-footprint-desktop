@@ -483,31 +483,31 @@ class CoursewareBuildTests(unittest.TestCase):
 
     def test_bundled_real_sources_have_expected_inventory(self) -> None:
         decks = load_catalog(ROOT / "courseware" / "catalog.json")
-        self.assertEqual([deck.id for deck in decks], ["ecological-footprint-cases", "personal-to-region-report"])
-        self.assertEqual([deck.path.name for deck in decks], ["final(2).pptx", "李逸翔汇报_修改版(1)(1).pptx"])
-        self.assertEqual([deck.sha256 for deck in decks], ["31f4c0a4c78735b5763dee64732a3fc89a8b62b923d3541a42f494ab3a3076ef", "007b1f014a90a8972ff5f1c51880695fdf81dc75a697b73ff8c8260b2f16dfb7"])
+        self.assertEqual([deck.id for deck in decks], ["personal-to-region-report", "ecological-footprint-cases"])
+        self.assertEqual([deck.path.name for deck in decks], ["李逸翔汇报_修改版(1)(1).pptx", "final(2).pptx"])
+        self.assertEqual([deck.sha256 for deck in decks], ["007b1f014a90a8972ff5f1c51880695fdf81dc75a697b73ff8c8260b2f16dfb7", "31f4c0a4c78735b5763dee64732a3fc89a8b62b923d3541a42f494ab3a3076ef"])
         parsed = [parse_presentation(deck.path) for deck in decks]
-        self.assertEqual([len(item.slides) for item in parsed], [4, 3])
-        self.assertEqual([sum(len(slide.groups) for slide in item.slides) for item in parsed], [13, 7])
-        self.assertEqual([sum(len(group.effects) for slide in item.slides for group in slide.groups) for item in parsed], [170, 52])
+        self.assertEqual([len(item.slides) for item in parsed], [3, 4])
+        self.assertEqual([sum(len(slide.groups) for slide in item.slides) for item in parsed], [7, 13])
+        self.assertEqual([sum(len(group.effects) for slide in item.slides for group in slide.groups) for item in parsed], [52, 170])
         self.assertEqual(sum(len(slide.groups) for item in parsed for slide in item.slides), 20)
         self.assertEqual(sum(len(group.effects) for item in parsed for slide in item.slides for group in slide.groups), 222)
         effects = [effect for item in parsed for slide in item.slides for group in slide.groups for effect in group.effects]
         self.assertTrue(all(effect.effect == "fade" and effect.duration_ms == 450 for effect in effects))
         self.assertEqual(sorted(set(effect.delay_ms for effect in effects)), [0, 120, 160, 200, 240, 250, 320, 400, 450, 600, 650, 760])
         self.assertTrue(all(slide.transition == {"effect": "fade", "durationMs": 500} for item in parsed for slide in item.slides))
-        self.assertEqual(parsed[0].fonts, ("Noto Sans CJK SC",))
-        self.assertEqual(parsed[1].fonts, ("微软雅黑",))
-        self.assertEqual(font_report(parsed[0].fonts), [{"name": "Noto Sans CJK SC", "status": "substituted", "replacement": "Noto Sans SC"}])
-        self.assertEqual(font_report(parsed[1].fonts), [{"name": "微软雅黑", "status": "available"}])
+        self.assertEqual(parsed[0].fonts, ("微软雅黑",))
+        self.assertEqual(parsed[1].fonts, ("Noto Sans CJK SC",))
+        self.assertEqual(font_report(parsed[0].fonts), [{"name": "微软雅黑", "status": "available"}])
+        self.assertEqual(font_report(parsed[1].fonts), [{"name": "Noto Sans CJK SC", "status": "substituted", "replacement": "Noto Sans SC"}])
         self.assertEqual(sum(len(plan_render_tasks(slide)) for item in parsed for slide in item.slides), 41)
         expected_durations = [
-            [450] * 13,
             [770, 690, 850, 1100, 650, 1210, 450],
+            [450] * 13,
         ]
         expected_batches = [
-            [1] * 13,
             [3, 3, 3, 4, 2, 5, 1],
+            [1] * 13,
         ]
         for index, presentation in enumerate(parsed):
             groups = [group for slide in presentation.slides for group in slide.groups]

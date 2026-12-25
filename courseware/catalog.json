@@ -2,14 +2,14 @@
   "schema": 1,
   "decks": [
     {
-      "id": "ecological-footprint-cases",
-      "title": "生态足迹分析：长汀案例",
-      "source": "sources/final(2).pptx"
-    },
-    {
       "id": "personal-to-region-report",
       "title": "从个人到区域：生态足迹计算器汇报",
       "source": "sources/李逸翔汇报_修改版(1)(1).pptx"
+    },
+    {
+      "id": "ecological-footprint-cases",
+      "title": "生态足迹分析：长汀案例",
+      "source": "sources/final(2).pptx"
     }
   ]
 }

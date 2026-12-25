@@ -4,8 +4,8 @@
 
 | ID | 标题 | 源文件 | SHA-256 | 页数 | 点击组 | 动画段 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ecological-footprint-cases` | 生态足迹分析：长汀案例 | `final(2).pptx` | `31f4c0a4c78735b5763dee64732a3fc89a8b62b923d3541a42f494ab3a3076ef` | 4 | 13 | 170 |
 | `personal-to-region-report` | 从个人到区域：生态足迹计算器汇报 | `李逸翔汇报_修改版(1)(1).pptx` | `007b1f014a90a8972ff5f1c51880695fdf81dc75a697b73ff8c8260b2f16dfb7` | 3 | 7 | 52 |
+| `ecological-footprint-cases` | 生态足迹分析：长汀案例 | `final(2).pptx` | `31f4c0a4c78735b5763dee64732a3fc89a8b62b923d3541a42f494ab3a3076ef` | 4 | 13 | 170 |
 
 两份 Downloads 原件未修改，仓库中的副本逐字节一致。所有 222 段均为 450 ms 入场淡入，页面切换为 500 ms 淡入。
 

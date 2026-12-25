@@ -16,8 +16,8 @@ const frontendDir = path.resolve(process.argv[2] || path.join(webDir, '../build/
 const artifactsDir = path.join(__dirname, 'artifacts');
 const WEB_SOURCES = ['index.html', 'app.css', 'app.js', 'courseware_player.js', 'clip_player.js', 'desktop-bridge.css', 'desktop-bridge.js'];
 const EXPECTED = [
-  { id: 'ecological-footprint-cases', slides: 4, groups: 13, segments: 170 },
-  { id: 'personal-to-region-report', slides: 3, groups: 7, segments: 52 }
+  { id: 'personal-to-region-report', slides: 3, groups: 7, segments: 52 },
+  { id: 'ecological-footprint-cases', slides: 4, groups: 13, segments: 170 }
 ];
 const EXPECTED_CLIPS = 20;
 const EXPECTED_SEGMENTS = 222;
