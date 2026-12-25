@@ -86,10 +86,11 @@ svg { width: 1.2em; height: 1.2em; flex: 0 0 auto; fill: none; stroke: currentCo
 .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 1rem; padding: 0 1rem; font-size: 1.125rem; background: var(--bar); border-top: 1px solid var(--bar-line); }
 .bar-side, .bar-center { display: flex; align-items: center; gap: .6rem; min-width: 0; }
 .bar-end { justify-content: flex-end; }
-.bar-title { min-width: 0; overflow: hidden; color: var(--bar-muted); text-overflow: ellipsis; white-space: nowrap; }
-.control, .page-picker select { display: inline-flex; align-items: center; justify-content: center; gap: .4em; min-height: 2.75rem; padding: 0 .9rem; font-weight: 650; white-space: nowrap; color: inherit; background: transparent; border: 1px solid var(--bar-line); border-radius: .625rem; cursor: pointer; }
-.page-picker select { background: var(--bar); font-variant-numeric: tabular-nums; }
-.control:hover, .page-picker select:hover { background: #26332d; }
+.deck-picker { flex: 0 1 auto; min-width: 0; }
+.control, .bar select { display: inline-flex; align-items: center; justify-content: center; gap: .4em; min-height: 2.75rem; padding: 0 .9rem; font-weight: 650; white-space: nowrap; color: inherit; background: transparent; border: 1px solid var(--bar-line); border-radius: .625rem; cursor: pointer; }
+.bar select { background: var(--bar); font-variant-numeric: tabular-nums; }
+.deck-picker select { width: 100%; text-overflow: ellipsis; }
+.control:hover, .bar select:hover { background: #26332d; }
 .control-strong { color: #04231a; background: var(--bar-brand); border-color: var(--bar-brand); }
 .control-strong:hover { background: #74d4a6; }
 .control[aria-disabled="true"], .control:disabled { color: var(--bar-muted); background: transparent; border-color: var(--bar-line); opacity: .6; cursor: default; }
@@ -112,8 +113,7 @@ svg { width: 1.2em; height: 1.2em; flex: 0 0 auto; fill: none; stroke: currentCo
 .is-fullscreen.is-quiet .bar:not(:focus-within) { transform: translateY(100%); }
 
 @media (max-width: 75rem) {
-  .bar-title { display: none; }
-  .bar { grid-template-columns: auto 1fr auto; gap: .5rem; }
+  .bar { grid-template-columns: minmax(0, 1fr) auto auto; gap: .5rem; }
   .bar-center { justify-content: center; }
 }
 @media (max-width: 60rem) {

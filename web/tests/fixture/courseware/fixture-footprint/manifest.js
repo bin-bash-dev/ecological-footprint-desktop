@@ -52,7 +52,14 @@ window.EFDesktop.manifests["fixture-footprint"] = {
               "delayMs": 1200,
               "durationMs": 500
             }
-          ]
+          ],
+          "clip": {
+            "forward": "clips/slide-002-group-001-forward.webm",
+            "reverse": "clips/slide-002-group-001-reverse.webm",
+            "durationMs": 1700,
+            "startFrame": "frames/slide-002-000.webp",
+            "endFrame": "frames/slide-002-003.webp"
+          }
         },
         {
           "id": "slide-2-group-2",
@@ -64,7 +71,14 @@ window.EFDesktop.manifests["fixture-footprint"] = {
               "delayMs": 0,
               "durationMs": 400
             }
-          ]
+          ],
+          "clip": {
+            "forward": "clips/slide-002-group-002-forward.webm",
+            "reverse": "clips/slide-002-group-002-reverse.webm",
+            "durationMs": 400,
+            "startFrame": "frames/slide-002-003.webp",
+            "endFrame": "frames/slide-002-004.webp"
+          }
         }
       ]
     },
@@ -87,7 +101,14 @@ window.EFDesktop.manifests["fixture-footprint"] = {
               "delayMs": 0,
               "durationMs": 0
             }
-          ]
+          ],
+          "clip": {
+            "forward": "clips/slide-003-group-001-forward.webm",
+            "reverse": "clips/slide-003-group-001-reverse.webm",
+            "durationMs": 0,
+            "startFrame": "frames/slide-003-000.webp",
+            "endFrame": "frames/slide-003-001.webp"
+          }
         }
       ]
     }

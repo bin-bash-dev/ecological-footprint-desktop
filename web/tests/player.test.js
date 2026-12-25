@@ -189,7 +189,7 @@ test('缺少组内画面：停止、报错且不能跳过，重新载入后继�
   assert.deepEqual(at(state()), [1, 1, 's1b', 'error']);
   assert.equal(state().auto, false);
   assert.equal(errors.length, 1);
-  assert.deepEqual([errors[0].code, errors[0].frame, errors[0].slideNumber, errors[0].groupNumber], ['frame-missing', 's1c', 1, 2]);
+  assert.deepEqual([errors[0].code, errors[0].file, errors[0].slideNumber, errors[0].groupNumber], ['frame-missing', 's1c', 1, 2]);
   player.next();
   assert.deepEqual(at(state()), [1, 1, 's1b', 'error']);
   player.clearFrameFailure('s1c');

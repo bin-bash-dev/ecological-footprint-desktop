@@ -1,12 +1,15 @@
-/* 生成 tests/fixture：两套示例课件，画面由本机 Edge 渲染为 1920×1080 WebP。
-   用法：node web/tests/make_fixture.js */
+/* 生成 tests/fixture：两套示例课件，画面由本机 Edge 渲染为 1920×1080 WebP；第一套另用 ffmpeg 合成正反向视频。
+   用法：node web/tests/make_fixture.js（ffmpeg 取自 build/tools，也可用 FFMPEG_PATH 指定） */
 'use strict';
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { launch } = require('./support/edge.js');
 
 const fixtureDir = path.join(__dirname, 'fixture');
+const ffmpeg = process.env.FFMPEG_PATH || path.join(__dirname, '../../build/tools/ffmpeg/ffmpeg-9.1-full_build/bin/ffmpeg.exe');
+const FPS = 30;
 const LANDS = [['耕地', '#c59b3c'], ['草地', '#9cbf5a'], ['林地', '#2f7d4f'], ['渔业用地', '#4f8fc9'], ['建设用地', '#8a6d4f'], ['碳吸收地', '#6b7a8f']];
 
 const cover = (title, color) => `<main style="background:${color};color:#fff;justify-content:center"><h1 style="font-size:150px">${title}</h1></main>`;
@@ -16,7 +19,7 @@ const statement = (title, answer, shown) => `<main style="justify-content:center
 const fade = (delayMs, durationMs) => ({ effect: 'fade', delayMs, durationMs });
 const appear = (delayMs) => ({ effect: 'appear', delayMs, durationMs: 0 });
 const DECKS = [
-  { id: 'fixture-footprint', title: '示例课件：什么是生态足迹', fonts: [{ name: '微软雅黑', status: 'available' }], slides: [
+  { id: 'fixture-footprint', title: '示例课件：什么是生态足迹', hasClips: true, fonts: [{ name: '微软雅黑', status: 'available' }], slides: [
     { initial: cover('什么是生态足迹', '#1b7a50'), groups: [] },
     { initial: lands(0, false), groups: [
       [[lands(2, false), fade(0, 500)], [lands(4, false), fade(600, 500)], [lands(6, false), fade(1200, 500)]],
@@ -34,6 +37,29 @@ const page = (body) => `<!DOCTYPE html><meta charset="utf-8"><style>*{box-sizing
 const pad = (number) => String(number).padStart(3, '0');
 const script = (assignment) => 'window.EFDesktop = window.EFDesktop || {};\n' + assignment + '\n';
 const write = (name, text) => { const file = path.join(fixtureDir, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+
+/** 按各段的淡入时间把静态画面合成一段视频；倒放是同一画面序列的逐帧倒序。 */
+function encodeClip(base, startFrame, segments, durationMs, file, isReverse) {
+  const seconds = Math.max(1, Math.round(durationMs * FPS / 1000)) / FPS;
+  const inputs = [startFrame, ...segments.map((segment) => segment.frame)]
+    .flatMap((frame) => ['-loop', '1', '-framerate', String(FPS), '-t', String(seconds), '-i', path.join(fixtureDir, base + frame)]);
+  const filters = segments.flatMap(({ delayMs, durationMs: fadeMs }, index) => {
+    const fadeIn = fadeMs ? `,fade=t=in:st=${delayMs / 1000}:d=${fadeMs / 1000}:alpha=1` : '';
+    return [`[${index + 1}:v]format=yuva444p${fadeIn}[top${index}]`, `[${index ? 'mix' + (index - 1) : '0:v'}][top${index}]overlay=format=yuv444[mix${index}]`];
+  });
+  filters.push(`[mix${segments.length - 1}]${isReverse ? 'reverse,' : ''}format=yuv420p[out]`);
+  const target = path.join(fixtureDir, base + file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  execFileSync(ffmpeg, ['-y', '-v', 'error', ...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-an', '-r', String(FPS), '-c:v', 'libvpx-vp9', '-crf', '34', '-b:v', '0', '-g', '15', '-fflags', '+bitexact', '-flags:v', '+bitexact', target]);
+}
+
+function addClip(base, group, startFrame, number, groupNumber) {
+  const name = `clips/slide-${pad(number)}-group-${pad(groupNumber)}`;
+  const durationMs = Math.max(...group.segments.map((segment) => segment.delayMs + segment.durationMs));
+  group.clip = { forward: name + '-forward.webm', reverse: name + '-reverse.webm', durationMs, startFrame, endFrame: group.segments[group.segments.length - 1].frame };
+  encodeClip(base, startFrame, group.segments, durationMs, group.clip.forward, false);
+  encodeClip(base, startFrame, group.segments, durationMs, group.clip.reverse, true);
+}
 
 async function main() {
   const browser = await launch();
@@ -55,9 +81,12 @@ async function main() {
         let frameIndex = 0;
         const nextFrame = async (html) => { const frame = `frames/slide-${pad(number)}-${pad(frameIndex++)}.webp`; await render(html, base + frame); return frame; };
         const entry = { id: 'slide-' + number, number, initialFrame: await nextFrame(slide.initial), transition: { effect: 'fade', durationMs: 500 }, groups: [] };
+        let checkpoint = entry.initialFrame;
         for (const [groupIndex, segments] of slide.groups.entries()) {
           const group = { id: `slide-${number}-group-${groupIndex + 1}`, trigger: 'click', segments: [] };
           for (const [html, timing] of segments) group.segments.push({ frame: await nextFrame(html), ...timing });
+          if (deck.hasClips) addClip(base, group, checkpoint, number, groupIndex + 1);
+          checkpoint = group.segments[group.segments.length - 1].frame;
           entry.groups.push(group);
         }
         slides.push(entry);

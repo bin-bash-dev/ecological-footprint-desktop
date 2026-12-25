@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { launch, sleep } = require('./support/edge.js');
+const probe = require('./support/page_probe.js');
 const { serve } = require('./support/static_server.js');
 
 const webDir = path.join(__dirname, '..');
@@ -61,6 +62,10 @@ const DECK_READY = '!document.querySelector("#player").hidden && !document.query
 const FIRST_DECK = '.deck:nth-child(1) .deck-open';
 const SECOND_DECK = '.deck:nth-child(2) .deck-open';
 const NO_OVERFLOW = 'document.documentElement.scrollWidth <= innerWidth';
+const BAR_FITS = '[...document.querySelectorAll("#bar .control, #bar select")].every((node) => { const r = node.getBoundingClientRect(); return r.width > 40 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && (node.tagName === "SELECT" || node.scrollWidth <= node.clientWidth + 1); })';
+const FIXTURE_CLIPS = '/courseware/fixture-footprint/clips/';
+const FORWARD = 'clips/slide-002-group-001-forward.webm';
+const REVERSE = 'clips/slide-002-group-001-reverse.webm';
 
 async function main() {
   const browser = await launch();
@@ -70,6 +75,7 @@ async function main() {
   const passed = [];
   try {
     const tab = await browser.openPage();
+    await probe.install(tab);
     const LIGHT = [{ name: 'prefers-color-scheme', value: 'light' }];
     await tab.setMedia(LIGHT);
     const shot = (name) => tab.screenshot(path.join(artifactsDir, name + '.png'));
@@ -78,7 +84,13 @@ async function main() {
     const home = async (base = origin) => { await tab.goto('about:blank'); await tab.goto(base + '/index.html'); };
     const openDeck = async (selector) => { await tab.click(selector); await tab.waitFor(DECK_READY); };
     const reach = (expected) => tab.waitFor(`${POSITION} === ${JSON.stringify(expected)}`);
-    const settled = () => tab.waitFor('document.querySelector("#position").textContent.endsWith(document.querySelector("#steps-text").textContent)');
+    // 播放中回退后步数文字可能与播放前相同，还要等画布换回静态画面
+    const settled = () => tab.waitFor('document.querySelector("#position").textContent.endsWith(document.querySelector("#steps-text").textContent) && __probe.paints.at(-1).layers.at(-1)?.kind === "frame"');
+    const layers = () => tab.evaluate('__probe.paints.filter((paint) => !paint.loading).map((paint) => paint.layers)');
+    const videoTimes = async (file) => (await layers()).flat().filter((layer) => layer.file === file).map((layer) => layer.timeMs);
+    const pressDuring = (file, minMs, code) => tab.evaluate(`__probe.pressDuring(${JSON.stringify(file)}, ${minMs}, ${JSON.stringify(code)})`);
+    const pickDeck = (id) => tab.evaluate(`(() => { const s = document.querySelector('#deck-select'); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event('change')); })()`);
+    const errorShown = () => tab.waitFor('!document.querySelector("#stage-error").hidden');
     const check = async (name, body) => { await body(); passed.push(name); console.log('✔ ' + name); };
 
     for (const [width, height] of [[1366, 768], [1920, 1080]]) {
@@ -99,7 +111,7 @@ async function main() {
         await sleep(700);
         await tab.press('ArrowRight'); await sleep(100); await tab.press('ArrowRight');
         await settled();
-        assert.ok(await tab.evaluate('[...document.querySelectorAll("#bar .control, #page-select")].every((node) => { const r = node.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && node.scrollWidth <= node.clientWidth + 1; })'), '控制栏没有溢出');
+        assert.ok(await tab.evaluate(BAR_FITS), '控制栏没有溢出');
         await shot('player-' + size);
       });
     }
@@ -114,8 +126,8 @@ async function main() {
       await sleep(1700); await settled();
       assert.equal(await position(), '2|步骤 1 / 2', '一组播完后等待');
       await tab.press('Space'); await sleep(500);
-      await tab.press('ArrowLeft'); await reach('2|步骤 1 / 2');
-      await tab.press('Backspace'); await reach('2|步骤 0 / 2');
+      await tab.press('ArrowLeft'); await reach('2|步骤 1 / 2'); await settled();
+      await tab.press('Backspace'); await reach('2|步骤 0 / 2'); await settled();
       await tab.press('Backspace'); await reach('1|本页无动画');
       await tab.press('End'); await reach('3|步骤 0 / 1');
       await tab.press('ArrowLeft'); await reach('2|步骤 2 / 2');
@@ -124,18 +136,20 @@ async function main() {
 
     await check('鼠标：点画面前进，控制栏不穿透，点击按钮后空格仍是下一步', async () => {
       await tab.click('#screen'); await reach('2|步骤 0 / 2'); await sleep(600);
-      await tab.click('#bar-title'); await tab.click('#steps');
+      await tab.click('#steps'); await tab.click('#pips');
       await sleep(100);
       assert.equal(await position(), '2|步骤 0 / 2');
       await tab.click('#next'); await sleep(100); await tab.click('#next'); await settled();
       assert.equal(await position(), '2|步骤 1 / 2', '按钮点击只触发一次');
-      await tab.click('#previous'); await reach('2|步骤 0 / 2');
+      await tab.click('#previous'); await reach('2|步骤 0 / 2'); await settled();
       await tab.press('Space'); await reach('2|步骤 1 / 2');
       await tab.press('Home');
     });
 
     await check('键盘聚焦按钮时空格只触发该按钮，焦点可见', async () => {
       await tab.evaluate('document.querySelector("#exit").focus()');
+      await tab.press('Tab');
+      assert.equal(await tab.evaluate('document.activeElement.id'), 'deck-select');
       await tab.press('Tab'); await tab.press('Tab');
       assert.equal(await tab.evaluate('document.activeElement.id'), 'page-select');
       await tab.press('Tab');
@@ -181,21 +195,26 @@ async function main() {
       await tab.press('Escape'); await tab.waitFor('!document.querySelector("#home").hidden');
       assert.ok(await tab.evaluate('document.activeElement.classList.contains("deck-open")'), '焦点回到原按钮');
       await openDeck(SECOND_DECK);
-      assert.equal(await text('#bar-title'), '示例课件：生态承载力');
+      assert.equal(await tab.evaluate('document.querySelector("#deck-select").selectedOptions[0].textContent'), '示例课件：生态承载力');
     });
 
-    await check('减少动态效果：步骤保留，没有淡入', async () => {
+    await check('减少动态效果：步骤保留，不播放视频', async () => {
       await tab.setMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
       await home(); await openDeck(FIRST_DECK);
       await tab.press('Space'); await settled();
       assert.equal(await position(), '2|步骤 0 / 2');
-      await tab.press('Space'); await tab.press('Space'); await settled();
+      await tab.press('Space'); await settled();
       assert.equal(await position(), '2|步骤 1 / 2');
+      await tab.press('Space'); await settled();
+      assert.equal(await position(), '2|步骤 2 / 2');
+      await tab.press('ArrowLeft'); await settled();
+      assert.equal(await position(), '2|步骤 1 / 2');
+      assert.ok((await layers()).flat().every((layer) => layer.kind === 'frame' && layer.opacity === 1));
       await tab.setMedia(LIGHT);
     });
 
     await check('画面缺失：到达处停止并报错，重新载入后继续', async () => {
-      const missing = '/courseware/fixture-footprint/frames/slide-002-002.webp';
+      const missing = '/courseware/fixture-footprint/frames/slide-002-003.webp';
       overrides.set(missing, null);
       await home(); await openDeck(FIRST_DECK);
       assert.match(await text('#notice'), /缺少 1 张画面/);
@@ -206,10 +225,126 @@ async function main() {
       await shot('player-missing-frame-1366x768');
       await tab.press('Space');
       assert.equal(await position(), '2|步骤 0 / 2');
-      await tab.click('#retry'); await tab.waitFor('document.querySelector("#stage-error-file").textContent.startsWith("仍然无法载入")');
+      await tab.click('#retry'); await tab.waitFor('document.querySelector("#stage-error-file").textContent.startsWith("仍然无法使用")');
       overrides.delete(missing);
       await tab.click('#retry'); await tab.waitFor('document.querySelector("#stage-error").hidden');
       await tab.press('Space'); await reach('2|步骤 1 / 2');
+    });
+
+    await check('正放、倒放与播放中回退：画面连续，没有空白', async () => {
+      await home(); await openDeck(FIRST_DECK);
+      await tab.press('Space'); await reach('2|步骤 0 / 2'); await settled();
+      await tab.evaluate('__probe.startCapture()');
+      await tab.press('Space'); await reach('2|步骤 1 / 2'); await settled();
+      const forwardTimes = await videoTimes(FORWARD);
+      assert.ok(forwardTimes[0] < 100 && forwardTimes.at(-1) > 1600, '正放从头到尾：' + forwardTimes[0] + ' → ' + forwardTimes.at(-1));
+      assert.deepEqual(forwardTimes, forwardTimes.slice().sort((a, b) => a - b));
+      await tab.press('ArrowLeft'); await reach('2|步骤 0 / 2'); await settled();
+      const reverseTimes = await videoTimes(REVERSE);
+      assert.ok(reverseTimes[0] < 100 && reverseTimes.at(-1) > 1600, '倒放从头到尾：' + reverseTimes[0] + ' → ' + reverseTimes.at(-1));
+      assert.equal((await layers()).at(-1)[0].file, 'frames/slide-002-000.webp');
+      await tab.evaluate('__probe.startCapture()');
+      await tab.press('Space');
+      const pressed = await pressDuring(FORWARD, 800, 'ArrowLeft');
+      await shot('player-reversing-1366x768');
+      await settled();
+      assert.equal(await position(), '2|步骤 0 / 2');
+      const painted = await layers();
+      const firstReverse = painted.findIndex((paint) => paint[0].file === REVERSE);
+      assert.ok(Math.abs(painted[firstReverse][0].timeMs - (1700 - pressed.timeMs)) < 100, '从对应位置倒放');
+      assert.ok(painted.slice(pressed.paintIndex, firstReverse).every((paint) => paint[0].file === FORWARD), '倒放首帧就绪前保持正放画面');
+      assert.ok(await tab.evaluate(`__probe.paintDifference(${firstReverse - 1}, ${firstReverse})`) < 4, '换向时画面没有跳变');
+      assert.ok(painted.every((paint) => paint.length === 1 && paint[0].ready !== false), '没有空白绘制');
+      await tab.evaluate('__probe.stopCapture()');
+    });
+
+    await check('倒放途中下一步回到本组终点，再回退收束到起点', async () => {
+      await tab.press('Space'); await pressDuring(FORWARD, 600, 'ArrowLeft');
+      await pressDuring(REVERSE, 1200, 'Space');
+      assert.equal(await position(), '2|步骤 1 / 2');
+      await settled(); await sleep(1200);
+      assert.equal(await position(), '2|步骤 1 / 2', '旧视频的结束通知没有改变步骤');
+      assert.deepEqual(await tab.evaluate('__probe.activeVideos()'), []);
+      await tab.press('ArrowLeft'); await pressDuring(REVERSE, 300, 'ArrowLeft'); await settled();
+      assert.equal(await position(), '2|步骤 0 / 2');
+    });
+
+    await check('放映页切换课件：停止视频，从目标课件第一页开始', async () => {
+      await tab.press('Space'); await pressDuring(FORWARD, 300, 'ArrowLeft'); await pressDuring(REVERSE, 1450, 'KeyA');
+      await pickDeck('fixture-capacity');
+      assert.deepEqual(await tab.evaluate('__probe.activeVideos()'), []);
+      await tab.waitFor(DECK_READY);
+      assert.equal(await position(), '1|本页无动画');
+      assert.equal(await tab.evaluate('document.querySelector("#auto").getAttribute("aria-pressed")'), 'false');
+      assert.equal(await tab.evaluate('document.title'), '示例课件：生态承载力 · 生态足迹课堂');
+      await tab.evaluate('__probe.paints.length = 0'); await sleep(2000);
+      assert.equal(await position(), '1|本页无动画');
+      assert.ok((await layers()).flat().every((layer) => layer.kind === 'frame'));
+      await tab.press('KeyF'); await tab.waitFor('Boolean(document.fullscreenElement)');
+      await tab.press('Space'); await settled();
+      await pickDeck('fixture-footprint'); await tab.waitFor(DECK_READY);
+      assert.equal(await position(), '1|本页无动画', '不保留之前的位置');
+      assert.ok(await tab.evaluate('Boolean(document.fullscreenElement)'), '切换时保持全屏');
+      await tab.press('KeyF'); await tab.waitFor('!document.fullscreenElement');
+      await pickDeck('fixture-capacity'); await pickDeck('fixture-footprint'); await tab.waitFor(DECK_READY);
+      await tab.press('Space'); await reach('2|步骤 0 / 2');
+      await sleep(400); await tab.press('Escape');
+      await tab.waitFor('!document.querySelector("#home").hidden');
+      assert.match(await tab.evaluate('document.activeElement.getAttribute("aria-label")'), /什么是生态足迹/, '焦点回到当前课件的按钮');
+    });
+
+    await check('没有视频的课件仍按画面淡入放映', async () => {
+      await openDeck(SECOND_DECK);
+      await tab.press('Space'); await settled();
+      await tab.evaluate('__probe.paints.length = 0');
+      await tab.press('Space'); await reach('2|步骤 1 / 1'); await settled();
+      const fading = (await layers()).flat().filter((layer) => layer.opacity < 1);
+      assert.ok(fading.length > 3 && fading.every((layer) => layer.kind === 'frame'));
+    });
+
+    const clipBytes = (name) => fs.readFileSync(path.join(stageDir, FIXTURE_CLIPS, name));
+    const corrupted = () => { const bytes = clipBytes('slide-002-group-001-forward.webm'); bytes.fill(0xff, Math.round(bytes.length * 0.3), Math.round(bytes.length * 0.9)); return bytes; };
+    for (const [name, body, expected, listed] of [
+      ['缺失', () => null, /^第 2 页第 1 步的视频无法载入$/, true],
+      ['时长不符', () => clipBytes('slide-002-group-002-forward.webm'), /^第 2 页第 1 步的视频时长不符$/, true],
+      ['内容损坏', corrupted, /^第 2 页第 1 步的视频(无法解码|无法载入|时长不符|播放中断)$/, false]
+    ]) {
+      await check('正放视频' + name + '：停止并报错，不改用静态画面，修复后继续', async () => {
+        const file = FIXTURE_CLIPS + 'slide-002-group-001-forward.webm';
+        overrides.set(file, body());
+        await home(); await openDeck(FIRST_DECK);
+        if (listed) assert.match(await text('#notice'), /1 段视频无法使用/);
+        await tab.press('KeyA'); await errorShown();
+        assert.match(await text('#stage-error-title'), expected);
+        assert.equal(await position(), '2|步骤 0 / 2');
+        assert.equal(await tab.evaluate('document.querySelector("#auto").getAttribute("aria-pressed")'), 'false');
+        if (name === '缺失') await shot('player-missing-clip-1366x768');
+        await tab.press('Space'); await errorShown();
+        assert.equal(await position(), '2|步骤 0 / 2', '不能跳过');
+        assert.ok((await layers()).flat().every((layer) => layer.file !== 'frames/slide-002-003.webp'), '没有显示终点画面');
+        overrides.delete(file);
+        await tab.click('#retry'); await tab.waitFor('document.querySelector("#stage-error").hidden');
+        await tab.press('Space'); await reach('2|步骤 1 / 2'); await settled();
+      });
+    }
+
+    await check('倒放视频缺失：回退时停在原处报错', async () => {
+      const file = FIXTURE_CLIPS + 'slide-002-group-001-reverse.webm';
+      overrides.set(file, null);
+      await home(); await openDeck(FIRST_DECK);
+      await tab.press('Space'); await settled(); await tab.press('Space'); await reach('2|步骤 1 / 2'); await settled();
+      await tab.press('ArrowLeft'); await errorShown();
+      assert.equal(await text('#stage-error-title'), '第 2 页第 1 步的倒放视频无法载入');
+      assert.equal(await position(), '2|步骤 1 / 2');
+      overrides.clear();
+    });
+
+    await check('最小窗口 960x600 下控制栏完整', async () => {
+      await tab.setViewport(960, 600);
+      await home(); await openDeck(FIRST_DECK);
+      assert.ok(await tab.evaluate(BAR_FITS));
+      await shot('player-960x600');
+      await tab.setViewport(1366, 768);
     });
 
     await check('清单、目录与版本缺失时有明确状态', async () => {

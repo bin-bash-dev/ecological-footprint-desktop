@@ -41,14 +41,14 @@
     <div class="stage-panel stage-error" id="stage-error" role="alert" hidden>
       <p class="stage-error-title" id="stage-error-title"></p>
       <p class="stage-error-file" id="stage-error-file"></p>
-      <button type="button" class="control control-strong" id="retry">重新载入画面</button>
+      <button type="button" class="control control-strong" id="retry">重新载入</button>
     </div>
     <p class="notice" id="notice" role="status"></p>
   </div>
   <div class="bar" id="bar" role="toolbar" aria-label="放映控制">
     <div class="bar-side">
       <button type="button" class="control" id="exit" aria-keyshortcuts="Escape"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>返回目录</button>
-      <span class="bar-title" id="bar-title"></span>
+      <label class="deck-picker"><span class="sr-only">切换课件</span><select id="deck-select"></select></label>
     </div>
     <div class="bar-center">
       <button type="button" class="control" id="previous" aria-keyshortcuts="ArrowLeft Backspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>上一步</button>
@@ -67,6 +67,7 @@
 <script src="desktop-version.js"></script>
 <script src="courseware/catalog.js"></script>
 <script src="courseware_player.js"></script>
+<script src="clip_player.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

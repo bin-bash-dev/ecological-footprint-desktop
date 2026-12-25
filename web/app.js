@@ -1,4 +1,4 @@
-/* 课件目录与放映界面：DOM、画面载入、键盘与全屏。时间轴规则在 courseware_player.js。 */
+/* 课件目录与放映界面：DOM、资源载入、键盘与全屏。步骤规则在 courseware_player.js，视频元素在 clip_player.js。 */
 (function () {
   'use strict';
   const EFDesktop = window.EFDesktop = window.EFDesktop || {};
@@ -7,6 +7,7 @@
   const FULLSCREEN_EXIT_GUARD_MS = 300;
   const NOTICE_MS = 6000;
   const MAX_PIPS = 12;
+  const CLIP_PROBE_CONCURRENCY = 4;
   const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const home = byId('home');
@@ -16,9 +17,9 @@
   const context = canvas.getContext('2d');
   const bar = byId('bar');
 
-  /** 当前放映：{ deck, manifest, baseUrl, player, images, frameRequest }；为 null 时显示目录。 */
+  /** 当前放映：{ deck, manifest, baseUrl, player, clips, images, frameRequest }；为 null 时显示目录。 */
   let session = null;
-  let lastOpenedButton = null;
+  const openButtons = new Map();
   let noticeTimer = 0;
   let quietTimer = 0;
   let fullscreenExitedAt = -Infinity;
@@ -78,7 +79,8 @@
     const open = element('button', 'deck-open', '开始放映');
     open.type = 'button';
     open.setAttribute('aria-label', '开始放映：' + deck.title);
-    open.addEventListener('click', () => openDeck(deck, open));
+    open.addEventListener('click', () => { if (!session) startDeck(deck); });
+    openButtons.set(deck, open);
     body.append(open);
     item.append(renderThumbnail(deck), body);
     return item;
@@ -89,7 +91,14 @@
     const empty = byId('deck-empty');
     empty.hidden = !problem;
     if (problem) empty.replaceChildren(element('p', 'deck-empty-title', problem[0]), element('p', '', problem[1]));
-    else byId('deck-list').replaceChildren(...EFDesktop.catalog.decks.map(renderDeck));
+    else {
+      byId('deck-list').replaceChildren(...EFDesktop.catalog.decks.map(renderDeck));
+      byId('deck-select').replaceChildren(...EFDesktop.catalog.decks.map((deck) => {
+        const option = element('option', '', deck.title);
+        option.value = deck.id;
+        return option;
+      }));
+    }
   }
 
   function showHomeAlert(message) {
@@ -134,11 +143,36 @@
     return failed;
   }
 
-  async function openDeck(deck, trigger) {
-    if (session) return;
-    lastOpenedButton = trigger;
+  /** 核对给定视频并登记到 player，返回不能使用的视频路径。 */
+  async function loadClips(current, player, files, onProgress) {
+    const queue = files.slice();
+    const failed = [];
+    const work = async () => {
+      while (queue.length && session === current) {
+        const file = queue.shift();
+        const problem = await EFDesktop.probeClip(current.baseUrl + file).then(
+          (info) => player.setClipInfo(file, info),
+          ({ reason }) => { player.markClipFailed(file, reason); return reason; });
+        if (problem) failed.push(file);
+        onProgress();
+      }
+    };
+    await Promise.all(Array.from({ length: CLIP_PROBE_CONCURRENCY }, work));
+    return failed;
+  }
+
+  function createClips(current) {
+    return EFDesktop.createClipPlayer({
+      urlOf: (file) => current.baseUrl + file,
+      onEnded: (id, timeMs) => { if (session === current) current.player.clipEnded(id, timeMs); },
+      onFailed: (file, reason) => { if (session === current) current.player.markClipFailed(file, reason); }
+    });
+  }
+
+  async function startDeck(deck) {
     showHomeAlert('');
-    const current = { deck, manifest: null, baseUrl: deck.manifest.replace(/[^/]*$/, ''), player: null, images: new Map(), frameRequest: 0 };
+    const current = { deck, manifest: null, baseUrl: deck.manifest.replace(/[^/]*$/, ''), player: null, clips: null, images: new Map(), frameRequest: 0 };
+    current.clips = createClips(current);
     session = current;
     showPlayerView(deck);
     try {
@@ -146,11 +180,19 @@
       if (session !== current) return;
       const player = EFDesktop.createPlayer(current.manifest, {
         reducedMotion: reducedMotionQuery.matches,
+        readClipTime: () => current.clips.getTimeMs(),
         onChange: (state) => { if (session === current) render(state); },
         onError: (error) => { if (session === current) showStageError(error); }
       });
       const frames = EFDesktop.listFrames(current.manifest);
-      const failed = await loadFrames(current, frames, (count) => { if (session === current) showLoading(count, frames.length); });
+      const clips = EFDesktop.listClips(current.manifest);
+      const total = frames.length + clips.length;
+      const failed = await loadFrames(current, frames, (count) => { if (session === current) showLoading(count, total); });
+      let probed = 0;
+      const failedClips = await loadClips(current, player, clips, () => {
+        probed += 1;
+        if (session === current) showLoading(frames.length + probed, total);
+      });
       if (session !== current) { player.dispose(); return; }
       current.player = player;
       setUpPagePicker(current.manifest);
@@ -158,7 +200,10 @@
       fitCanvas();
       render(player.getState());
       failed.forEach((frame) => player.markFrameFailed(frame));
-      if (failed.length && !player.getState().error) showNotice('缺少 ' + failed.length + ' 张画面，放映到缺失处会停止');
+      const problems = [];
+      if (failed.length) problems.push('缺少 ' + failed.length + ' 张画面');
+      if (failedClips.length) problems.push(failedClips.length + ' 段视频无法使用');
+      if (problems.length && !player.getState().error) showNotice(problems.join('，') + '，放映到该处会停止');
     } catch (error) {
       if (session !== current) return;
       closeDeck();
@@ -166,17 +211,18 @@
     }
   }
 
-  async function retryFailedFrames() {
+  async function retryFailedFiles() {
     const current = session;
     if (!current || !current.player) return;
     const missing = EFDesktop.listFrames(current.manifest).filter((frame) => !current.images.has(frame));
     byId('retry').disabled = true;
     await loadFrames(current, missing, () => {});
+    await loadClips(current, current.player, current.player.getFailedClips(), () => {});
     byId('retry').disabled = false;
     if (session !== current) return;
     missing.filter((frame) => current.images.has(frame)).forEach((frame) => current.player.clearFrameFailure(frame));
     const { error } = current.player.getState();
-    if (error) showStageError(error, '仍然无法载入：'); else stage.focus();
+    if (error) showStageError(error, '仍然无法使用：'); else stage.focus();
   }
 
   /* ---------- 放映画面 ---------- */
@@ -186,7 +232,7 @@
     playerView.hidden = false;
     playerView.classList.add('is-loading');
     document.title = deck.title + ' · 生态足迹课堂';
-    byId('bar-title').textContent = deck.title;
+    byId('deck-select').value = deck.id;
     byId('stage-error').hidden = true;
     context.clearRect(0, 0, canvas.width, canvas.height);
     showNotice('');
@@ -196,7 +242,7 @@
 
   function showLoading(count, total) {
     byId('loading').hidden = false;
-    byId('loading-text').textContent = total ? '正在载入画面 ' + count + ' / ' + total : '正在载入课件';
+    byId('loading-text').textContent = total ? '正在载入课件 ' + count + ' / ' + total : '正在载入课件';
     const progress = byId('loading-progress');
     if (total) { progress.max = total; progress.value = count; } else progress.removeAttribute('value');
   }
@@ -206,19 +252,32 @@
     playerView.classList.remove('is-loading');
   }
 
-  function closeDeck() {
+  function endSession() {
     const current = session;
-    if (!current) return;
     session = null;
     cancelAnimationFrame(current.frameRequest);
+    current.clips.dispose();
     if (current.player) current.player.dispose();
+    return current;
+  }
+
+  function switchDeck(id) {
+    const deck = EFDesktop.catalog.decks.find((candidate) => candidate.id === id);
+    if (!session || !deck || deck === session.deck) return;
+    endSession();
+    startDeck(deck);
+  }
+
+  function closeDeck() {
+    if (!session) return;
+    const { deck } = endSession();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     hideLoading();
     showNotice('');
     playerView.hidden = true;
     home.hidden = false;
     document.title = '生态足迹课堂';
-    if (lastOpenedButton) lastOpenedButton.focus();
+    openButtons.get(deck).focus();
   }
 
   function fitCanvas() {
@@ -233,14 +292,16 @@
     const density = Math.min(scale * window.devicePixelRatio, 1);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
-    paint(session.player.getState().layers);
+    paint(session.player.getState());
   }
 
-  function paint(layers) {
+  function paint(state) {
     context.globalAlpha = 1;
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.imageSmoothingQuality = 'high';
-    layers.forEach((layer) => {
+    const video = state.clip && session.clips.getDrawable();
+    if (video) { context.drawImage(video, 0, 0, canvas.width, canvas.height); return; }
+    state.layers.forEach((layer) => {
       const image = session.images.get(layer.frame);
       if (!image) return;
       context.globalAlpha = layer.opacity;
@@ -253,16 +314,36 @@
     const { slides } = session.manifest;
     const group = slides[state.slideIndex].groups[state.completedGroups];
     const nextSlide = slides[state.slideIndex + 1];
-    const frames = group ? group.segments.map((segment) => segment.frame) : nextSlide ? [nextSlide.initialFrame] : [];
+    const groupFrames = group && (group.clip ? [group.clip.endFrame] : group.segments.map((segment) => segment.frame));
+    const frames = groupFrames || (nextSlide ? [nextSlide.initialFrame] : []);
     frames.forEach((frame) => {
       const image = session.images.get(frame);
       if (image) image.decode().catch(() => {});
     });
   }
 
+  /** 当前组的正放与倒放、上一组的倒放、下一组的正放。 */
+  function nearbyClips(state) {
+    const { slides } = session.manifest;
+    const { groups } = slides[state.slideIndex];
+    const nextSlide = slides[state.slideIndex + 1];
+    const at = (group, direction) => (group && group.clip ? [group.clip[direction]] : []);
+    const current = groups[state.completedGroups];
+    const following = groups[state.completedGroups + 1] || (nextSlide && nextSlide.groups[0]);
+    return [...at(current, 'forward'), ...at(current, 'reverse'), ...at(groups[state.completedGroups - 1], 'reverse'), ...at(following, 'forward')];
+  }
+
+  function syncClips(state) {
+    const { clips, player: current } = session;
+    if (state.clip) clips.play(state.clip); else clips.stop();
+    const unusable = current.getFailedClips();
+    clips.prepare(reducedMotionQuery.matches ? [] : nearbyClips(state).filter((file) => !unusable.includes(file)));
+  }
+
   function render(state) {
     if (!session || !session.player) return;
-    paint(state.layers);
+    syncClips(state);
+    paint(state);
     if (!state.error) byId('stage-error').hidden = true;
     if (state.stopReason === 'blur') showNotice('窗口失去焦点，放映已停在当前步骤');
     renderControls(state);
@@ -277,7 +358,9 @@
       current.frameRequest = 0;
       if (session !== current) return;
       current.player.tick(performance.now());
-      scheduleTick(current.player.getState());
+      const latest = current.player.getState();
+      if (latest.clip) paint(latest);
+      scheduleTick(latest);
     });
   }
 
@@ -292,7 +375,8 @@
   function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
   function renderControls(state) {
-    const reached = state.activeGroupIndex === null ? state.completedGroups : state.activeGroupIndex + 1;
+    const isReversing = Boolean(state.clip) && state.clip.direction === 'reverse';
+    const reached = state.activeGroupIndex === null || isReversing ? state.completedGroups : state.activeGroupIndex + 1;
     const stepText = state.groupCount ? '步骤 ' + reached + ' / ' + state.groupCount : '本页无动画';
     byId('page-select').value = String(state.slideNumber);
     setText(byId('steps-text'), stepText);
@@ -315,7 +399,7 @@
 
   function showStageError(error, prefix) {
     byId('stage-error-title').textContent = error.message;
-    byId('stage-error-file').textContent = (prefix || '缺少文件：') + session.baseUrl + error.frame;
+    byId('stage-error-file').textContent = (prefix || (error.code === 'frame-missing' ? '缺少文件：' : '文件：')) + session.baseUrl + error.file;
     byId('stage-error').hidden = false;
     showNotice('');
   }
@@ -409,7 +493,11 @@
   function bindEvents() {
     ['next', 'previous', 'auto', 'fullscreen'].forEach((name) => bindControl(name, () => run(name)));
     bindControl('exit', closeDeck);
-    bindControl('retry', retryFailedFrames);
+    bindControl('retry', retryFailedFiles);
+    byId('deck-select').addEventListener('change', (event) => {
+      switchDeck(event.target.value);
+      stage.focus();
+    });
     byId('page-select').addEventListener('change', (event) => {
       showNotice('');
       if (player()) player().goToSlide(Number(event.target.value));
@@ -418,8 +506,8 @@
     stage.addEventListener('click', (event) => {
       if (!event.target.closest('.stage-panel')) run('next');
     });
-    // 打开页码列表又没有改选时不会触发 change，鼠标回到画面即交还焦点
-    stage.addEventListener('pointermove', () => { if (document.activeElement === byId('page-select')) stage.focus(); });
+    // 打开列表又没有改选时不会触发 change，鼠标回到画面即交还焦点
+    stage.addEventListener('pointermove', () => { if (document.activeElement.closest('.bar select')) stage.focus(); });
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     playerView.addEventListener('pointermove', revealBar);
