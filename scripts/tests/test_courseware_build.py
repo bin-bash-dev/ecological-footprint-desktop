@@ -499,7 +499,7 @@ class CoursewareBuildTests(unittest.TestCase):
         self.assertEqual(parsed[0].fonts, ("微软雅黑",))
         self.assertEqual(parsed[1].fonts, ("Noto Sans CJK SC",))
         self.assertEqual(font_report(parsed[0].fonts), [{"name": "微软雅黑", "status": "available"}])
-        self.assertEqual(font_report(parsed[1].fonts), [{"name": "Noto Sans CJK SC", "status": "substituted", "replacement": "Noto Sans SC"}])
+        self.assertEqual(font_report(parsed[1].fonts), [{"name": "Noto Sans CJK SC", "status": "available"}])
         self.assertEqual(sum(len(plan_render_tasks(slide)) for item in parsed for slide in item.slides), 41)
         expected_durations = [
             [770, 690, 850, 1100, 650, 1210, 450],

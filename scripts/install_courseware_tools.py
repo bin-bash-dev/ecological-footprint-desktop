@@ -37,9 +37,19 @@ TOOLS = {
     },
 }
 
-NOTO_FONT = {
-    "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
-    "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+FONTS = {
+    "notoSansSC": {
+        "file": "NotoSansSC.ttf",
+        "family": "Noto Sans SC",
+        "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+        "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+    },
+    "notoSansCJKSC": {
+        "file": "NotoSansCJKsc-Regular.otf",
+        "family": "Noto Sans CJK SC",
+        "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+        "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+    },
 }
 
 
@@ -77,22 +87,22 @@ def extract_zip(archive, destination):
         bundle.extractall(destination)
 
 
-def install_noto_font(downloads):
-    archive = downloads / "NotoSansSC.ttf"
-    download(NOTO_FONT["url"], archive, NOTO_FONT["sha256"])
+def install_font(downloads, specification):
+    archive = downloads / specification["file"]
+    download(specification["url"], archive, specification["sha256"])
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
         raise RuntimeError("LOCALAPPDATA is required for per-user font installation")
     import ctypes
     import winreg
 
-    target = Path(local_app_data) / "Microsoft/Windows/Fonts/NotoSansSC.ttf"
+    target = Path(local_app_data) / "Microsoft/Windows/Fonts" / specification["file"]
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.exists() or sha256(target) != NOTO_FONT["sha256"]:
+    if not target.exists() or sha256(target) != specification["sha256"]:
         shutil.copy2(archive, target)
     key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
     with key:
-        winreg.SetValueEx(key, "Noto Sans SC (TrueType)", 0, winreg.REG_SZ, str(target))
+        winreg.SetValueEx(key, specification["family"] + " (TrueType)", 0, winreg.REG_SZ, str(target))
     if ctypes.windll.gdi32.AddFontResourceW(str(target)) < 1:
         raise RuntimeError(f"AddFontResourceW failed for {target}")
     return str(target)
@@ -125,7 +135,8 @@ def main():
         if name == "ffmpeg" and not (binary.parent / "ffprobe.exe").exists():
             raise RuntimeError(f"ffprobe.exe is missing beside {binary}")
         result[name] = str(binary)
-    result["notoSansSC"] = install_noto_font(downloads)
+    for name, specification in FONTS.items():
+        result[name] = install_font(downloads, specification)
     print(json.dumps(result, ensure_ascii=False))
 
 

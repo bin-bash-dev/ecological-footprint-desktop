@@ -31,7 +31,7 @@
 
 PowerPoint 参考资源与 LibreOffice 结果逐帧比较过：可见对象集合、层级和位置一致，三个嵌入 Excel 图表及两张界面截图完整。差异主要是字体栅格化、字距、抗锯齿和少量文本自动换行；未发现缺字、豆腐块、图表缺失、遮挡或裁切。
 
-第一套声明的 `Noto Sans CJK SC` 显式替代为 `Noto Sans SC`；第二套的微软雅黑在本机可用。替代信息写入 `build/courseware/build-report.json`，不做静默处理。
+CI 会按课件声明自动下载并注册精确的 `Noto Sans CJK SC`，当前字体状态为 `available`，不再用 `Noto Sans SC` 替代。`Noto Sans SC` 仍单独保留为其他缺字情况的后备；两份字体的下载 URL、SHA-256 和 OFL 许可均固定并写入 `build/courseware/build-report.json`。
 
 ## 更新边界
 
