@@ -20,6 +20,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             with self.subTest(workflow=workflow.name):
                 self.assertIn("go-version: '1.27.3'", workflow.read_text(encoding="utf-8"))
                 self.assertIn('export PATH="$PATH:$PWD/build/tools/libreoffice/program', workflow.read_text(encoding="utf-8"))
+                self.assertIn("$PWD/build/tools/ffmpeg/ffmpeg-9.1-full_build/bin", workflow.read_text(encoding="utf-8"))
                 self.assertIn("assert 'libreoffice' not in sys.executable.lower()", workflow.read_text(encoding="utf-8"))
 
     def test_workflow_steps_have_consistent_indentation(self):

@@ -11,7 +11,8 @@
 
 ## 功能
 
-- 两套内嵌课件共 7 页，保留 20 个点击组、222 段入场淡入和页面淡入切换。
+- 两套内嵌课件共 7 页，按 20 个点击组生成正反向视频，完整保留 222 段入场淡入的延迟和页面切换。
+- 点击播放当前组，播放中回退从当前时间点倒放，组完成后回退却倒放上一组；两套课件可独立选择，也能在放映页直接切换。
 - 空格/右键/点击下一步，左键/Backspace 回退，Home/End 首尾页，`F` 全屏，`Esc` 退出，`A` 自动播放。
 - 课件资源加载失败会明确停止，不静默跳过动画；支持重试、回退和跳页。
 - 上游计算器以主文档运行，保留课堂、个人、区域、经济、研究、导出和打印能力；点击“返回课件”回到目录。
@@ -19,7 +20,7 @@
 
 ## 开发环境
 
-需要 Git、Python 3.12+、Node.js 20+ 和 Go 1.27.3。MyGo 固定为 `v1.0.0-beta.16`，不需要 Bun、npm 包或前端打包器。
+需要 Git、Python 3.12+、Node.js 20+ 和 Go 1.27.3。MyGo 固定为 `v1.0.0-beta.16`，不需要 Bun、npm 包或前端打包器。FFmpeg 用于在 GitHub 编译时生成正反向 WebM，不是运行时依赖。
 
 ```bash
 git submodule update --init --recursive
@@ -31,7 +32,7 @@ python scripts/install_courseware_tools.py
 在 Windows Bash 中构建：
 
 ```bash
-export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin"
+export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PWD/build/tools/ffmpeg/ffmpeg-9.1-full_build/bin"
 python scripts/prepare_frontend.py --renderer libreoffice
 go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version 1.0.0-r1
 ```

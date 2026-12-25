@@ -91,6 +91,30 @@
 - 一组内的 `delayMs` 相对组开始，段按时间排序；组内效果全部结束后才等待点击。自动播放由前端按同一状态机继续触发下一组。
 - 没有动画的页 `groups: []`。资源加载失败必须显式报错，不能跳过后继续假装完整。
 
+## 视频课件扩展
+
+仓库只提交原始 PPTX 与 `courseware/catalog.json`，所有静态帧和正反向视频都在 GitHub CI 编译时生成，`build/courseware` 不作为发布源提交。
+
+每个点击组除原有 `segments` 外，必须携带一个 `clip`，用于发布版视频放映；`segments` 继续用于源动画数量、延迟和内容审计。
+
+```json
+{
+  "forward": "clips/slide-001-group-001-forward.webm",
+  "reverse": "clips/slide-001-group-001-reverse.webm",
+  "durationMs": 1210,
+  "startFrame": "frames/slide-001-000.webp",
+  "endFrame": "frames/slide-001-001.webp"
+}
+```
+
+- `forward/reverse` 是同一点击组的预渲染 VP9 WebM，无音轨，1920×1080、30fps；反向文件是正向视频的逐帧倒序，不使用负 `playbackRate`。
+- `durationMs` 为 `max(segment.delayMs + segment.durationMs)`；`startFrame/endFrame` 分别是组开始前和全部组内效果完成后的静态可见状态。
+- 点击下一组从 0 播放 forward；播放中回退从当前时间点对应的 reverse 位置继续倒放。组完成后回退从 reverse 起点播放上一组。播放中下一步先收束到本组终点。
+- forward/reverse 结束后分别显示 `endFrame/startFrame`。减少动态效果模式只切换静态检查点，不播放视频。
+- 前端可为旧 fixture 保留帧动画模式，但发布课件必须有 20 个 forward 和 20 个 reverse；缺失、解码失败或时长不符必须停止并报错，不能静默回退成丢动画的静态放映。
+- 自动播放仍在组间停留 1.2 秒、换页前停留 3 秒；这些停留不属于视频时长。
+- 两套课件在目录中独立选择，放映页也提供课件切换控件；切换时停止当前视频并进入目标课件第一页初始状态，不混用两套课件的播放位置。
+
 ## 播放器行为
 
 - `next()`：空闲时启动下一点击组；组结束后停在下一边界。无剩余组时进入下一页。

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+from array import array
 import hashlib
 import io
 import json
@@ -469,6 +470,39 @@ def _state_key(group_index: int, delay_ms: int) -> str:
     return f"group-{group_index}-delay-{delay_ms}"
 
 
+def clip_base_name(slide_number: int, group_index: int) -> str:
+    return f"clips/slide-{slide_number:03d}-group-{group_index + 1:03d}"
+
+
+def clip_duration_ms(group: ClickGroup) -> int:
+    return max(effect.delay_ms + effect.duration_ms for effect in group.effects)
+
+
+def _group_start_key(slide: SlideInfo, group_index: int) -> str:
+    if group_index == 0:
+        return "initial"
+    previous = slide.groups[group_index - 1]
+    return _state_key(group_index - 1, max(effect.delay_ms for effect in previous.effects))
+
+
+def _group_end_key(group: ClickGroup, group_index: int) -> str:
+    return _state_key(group_index, max(effect.delay_ms for effect in group.effects))
+
+
+def group_delay_batches(group: ClickGroup) -> tuple[tuple[int, int], ...]:
+    """Return ordered (delayMs, durationMs) fade batches; same-delay effects fade together."""
+    by_delay: dict[int, set[int]] = collections.defaultdict(set)
+    for effect in group.effects:
+        by_delay[effect.delay_ms].add(effect.duration_ms)
+    batches = []
+    for delay in sorted(by_delay):
+        durations = by_delay[delay]
+        if len(durations) != 1:
+            raise CoursewareError(f"unsupported video timing: effects with delayMs={delay} have different durations {sorted(durations)}")
+        batches.append((delay, next(iter(durations))))
+    return tuple(batches)
+
+
 def build_manifest(deck: CatalogDeck, presentation: PresentationInfo, frame_paths: Mapping[tuple[int, str], str]) -> dict[str, object]:
     slides = []
     for slide in presentation.slides:
@@ -484,7 +518,15 @@ def build_manifest(deck: CatalogDeck, presentation: PresentationInfo, frame_path
                 }
                 for _, effect in ordered
             ]
-            groups.append({"id": f"slide-{slide.number}-group-{group_index + 1}", "trigger": group.trigger, "segments": segments})
+            base = clip_base_name(slide.number, group_index)
+            clip = {
+                "forward": base + "-forward.webm",
+                "reverse": base + "-reverse.webm",
+                "durationMs": clip_duration_ms(group),
+                "startFrame": frame_paths[(slide.number, _group_start_key(slide, group_index))],
+                "endFrame": frame_paths[(slide.number, _group_end_key(group, group_index))],
+            }
+            groups.append({"id": f"slide-{slide.number}-group-{group_index + 1}", "trigger": group.trigger, "segments": segments, "clip": clip})
         slides.append(
             {
                 "id": f"slide-{slide.number}",
@@ -662,7 +704,7 @@ def _explicit_tool(explicit: str | Path | None, env_name: str, label: str) -> Pa
         return None
     candidate = Path(override)
     if not candidate.is_file():
-        raise ToolUnavailableError(f"{label} tool does not exist: {candidate}")
+        raise ToolUnavailableError(f"{label} tool does not exist: {candidate} (set via explicit flag or {env_name})")
     return candidate.resolve()
 
 
@@ -679,6 +721,38 @@ def _find_cwebp(repo_root: Path, explicit: str | Path | None = None) -> Path:
         if candidate.is_file():
             return candidate.resolve()
     raise ToolUnavailableError("lossless WebP encoder cwebp not found; pass --cwebp, set COURSEWARE_CWEBP, or provide cwebp on PATH")
+
+
+def _find_ffmpeg(repo_root: Path, explicit: str | Path | None = None) -> Path:
+    override = _explicit_tool(explicit, "COURSEWARE_FFMPEG", "FFmpeg")
+    if override is not None:
+        return override
+    candidates: list[Path] = []
+    for name in ("ffmpeg", "ffmpeg.exe"):
+        located = shutil.which(name)
+        if located:
+            candidates.append(Path(located))
+    candidates.extend(sorted(repo_root.glob("build/tools/ffmpeg/*/bin/ffmpeg.exe")))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise ToolUnavailableError("FFmpeg not found; pass --ffmpeg, set COURSEWARE_FFMPEG, or provide ffmpeg on PATH / build/tools/ffmpeg")
+
+
+def _find_ffprobe(repo_root: Path, explicit: str | Path | None = None) -> Path:
+    override = _explicit_tool(explicit, "COURSEWARE_FFPROBE", "FFprobe")
+    if override is not None:
+        return override
+    candidates: list[Path] = []
+    for name in ("ffprobe", "ffprobe.exe"):
+        located = shutil.which(name)
+        if located:
+            candidates.append(Path(located))
+    candidates.extend(sorted(repo_root.glob("build/tools/ffmpeg/*/bin/ffprobe.exe")))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise ToolUnavailableError("FFprobe not found; pass --ffprobe, set COURSEWARE_FFPROBE, or provide ffprobe on PATH / build/tools/ffmpeg")
 
 
 def _soffice_console_path(path: Path) -> Path:
@@ -1001,6 +1075,292 @@ def _run_libreoffice(soffice: Path, pdftocairo: Path, staged: Path, presentation
         _track_tree(profile, work_files)
 
 
+VIDEO_FPS = 30
+VIDEO_GOP = 6
+VIDEO_COLOR_ARGS = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
+
+
+def clip_frame_count(duration_ms: int, fps: int = VIDEO_FPS) -> int:
+    return max(1, int(duration_ms * fps / 1000 + 0.5))
+
+
+def clip_alpha(duration_ms: int, frame_index: int, frame_count: int, delay_ms: int, effect_duration_ms: int) -> float:
+    if frame_count <= 1:
+        return 1.0
+    logical_ms = frame_index * duration_ms / (frame_count - 1)
+    return max(0.0, min(1.0, (logical_ms - delay_ms) / effect_duration_ms))
+
+
+def _ffmpeg_fade_frames(duration_ms: int, delay_ms: int, effect_duration_ms: int, fps: int = VIDEO_FPS) -> tuple[int, int, int]:
+    frames = clip_frame_count(duration_ms, fps)
+    start = int(delay_ms * (frames - 1) / duration_ms + 0.5)
+    end = int((delay_ms + effect_duration_ms) * (frames - 1) / duration_ms + 0.5)
+    return frames, start, max(1, end - start)
+
+
+def _tool_version_line(tool: Path) -> str:
+    result = subprocess.run([str(tool), "-version"], capture_output=True, text=True, check=False, errors="replace", timeout=30)
+    lines = [line.strip() for line in (result.stdout + "\n" + result.stderr).splitlines() if line.strip()]
+    if result.returncode != 0 or not lines:
+        raise RenderError(f"version probe failed for {tool}: {(result.stdout + result.stderr)[:500]}")
+    return lines[0]
+
+
+def _ffmpeg_sprite_command(ffmpeg: Path, before: Path, after: Path, output: Path) -> list[str]:
+    condition = "if(gt(max(r(X,Y),max(g(X,Y),b(X,Y))),0),255,0)"
+    graph = (
+        "[0:v]format=rgb24[a];[1:v]format=rgb24[b];"
+        "[a][b]blend=all_expr='if(eq(A,B),0,255)':shortest=1,format=gbrp,"
+        f"geq=r='{condition}':g='{condition}':b='{condition}',format=gray[mask];"
+        "[1:v]format=rgba[color];[color][mask]alphamerge[out]"
+    )
+    return [
+        str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(before.resolve()), "-i", str(after.resolve()),
+        "-filter_complex", graph, "-map", "[out]", "-frames:v", "1", "-update", "1", "-pix_fmt", "rgba", str(output.resolve()),
+    ]
+
+
+def _vp9_output_args(frames: int, fps: int, output: Path) -> list[str]:
+    return [
+        "-frames:v", str(frames), "-an", "-c:v", "libvpx-vp9", "-lossless", "1", "-b:v", "0",
+        "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-g", str(VIDEO_GOP), "-r", str(fps),
+        "-pix_fmt", "yuv420p", *VIDEO_COLOR_ARGS, str(output.resolve()),
+    ]
+
+
+def _ffmpeg_overlay_forward_command(ffmpeg: Path, base_frame: Path, sprite: Path, output: Path, duration_ms: int, delay_ms: int = 0, effect_duration_ms: int | None = None, fps: int = VIDEO_FPS) -> list[str]:
+    effect_duration_ms = duration_ms - delay_ms if effect_duration_ms is None else effect_duration_ms
+    frames, start_frame, fade_frames = _ffmpeg_fade_frames(duration_ms, delay_ms, effect_duration_ms, fps)
+    graph = (
+        "[0:v]format=rgb24[base];"
+        f"[1:v]format=rgba,fade=t=in:start_frame={start_frame}:nb_frames={fade_frames}:alpha=1[fg];"
+        "[base][fg]overlay=format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,"
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[out]"
+    )
+    return [
+        str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+        "-loop", "1", "-framerate", str(fps), "-i", str(base_frame.resolve()),
+        "-loop", "1", "-framerate", str(fps), "-i", str(sprite.resolve()),
+        "-filter_complex", graph, "-map", "[out]", *_vp9_output_args(frames, fps, output),
+    ]
+
+
+def _ffmpeg_raw_forward_command(ffmpeg: Path, output: Path, frame_count: int, width: int, height: int, fps: int = VIDEO_FPS) -> list[str]:
+    return [
+        str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-video_size", f"{width}x{height}", "-framerate", str(fps), "-i", "pipe:0",
+        "-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p", *_vp9_output_args(frame_count, fps, output),
+    ]
+
+
+def _ffmpeg_reverse_command(ffmpeg: Path, forward: Path, reverse: Path, frame_count: int, fps: int = VIDEO_FPS) -> list[str]:
+    return [
+        str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(forward.resolve()),
+        "-filter_complex", "[0:v]reverse,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p[out]", "-map", "[out]", *_vp9_output_args(frame_count, fps, reverse),
+    ]
+
+
+def _run_tool_command(command: Sequence[str], label: str, timeout: int = 180) -> str:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False, errors="replace")
+    except subprocess.TimeoutExpired as exc:
+        raise RenderError(f"{label} timed out after {timeout} seconds") from exc
+    if result.returncode != 0:
+        raise RenderError(f"{label} failed (exit {result.returncode}): {(result.stderr or result.stdout).strip()[:1200]}")
+    return result.stdout
+
+
+def _delta_layer(before: bytes, after: bytes) -> tuple[array, array, array, array]:
+    if len(before) != len(after) or len(before) % 3:
+        raise RenderError("checkpoint RGB buffers have incompatible sizes")
+    offsets = array("I")
+    red = array("h")
+    green = array("h")
+    blue = array("h")
+    add_offset, add_red, add_green, add_blue = offsets.append, red.append, green.append, blue.append
+    for offset in range(0, len(before), 3):
+        dr = after[offset] - before[offset]
+        dg = after[offset + 1] - before[offset + 1]
+        db = after[offset + 2] - before[offset + 2]
+        if dr or dg or db:
+            add_offset(offset)
+            add_red(dr)
+            add_green(dg)
+            add_blue(db)
+    return offsets, red, green, blue
+
+
+def _compose_additive_frame(states: Sequence[bytes], layers: Sequence[tuple[array, array, array, array]], alphas: Sequence[float]) -> bytes:
+    """F(t) = completed checkpoint + sum(alpha_i * (S_i - S_(i-1))) per RGB channel."""
+    layer_count = len(layers)
+    if len(states) != layer_count + 1 or len(alphas) != layer_count:
+        raise RenderError("additive compositor schedule mismatch")
+    completed = 0
+    while completed < layer_count and alphas[completed] >= 1.0:
+        completed += 1
+    if any(alpha >= 1.0 for alpha in alphas[completed:]):
+        completed = 0
+    frame = bytearray(states[completed])
+    for layer_index in range(completed, layer_count):
+        alpha = max(0.0, min(1.0, alphas[layer_index]))
+        if alpha <= 0.0:
+            continue
+        offsets, red, green, blue = layers[layer_index]
+        if alpha >= 1.0:
+            for index in range(len(offsets)):
+                offset = offsets[index]
+                value = frame[offset] + red[index]
+                frame[offset] = 0 if value < 0 else 255 if value > 255 else value
+                value = frame[offset + 1] + green[index]
+                frame[offset + 1] = 0 if value < 0 else 255 if value > 255 else value
+                value = frame[offset + 2] + blue[index]
+                frame[offset + 2] = 0 if value < 0 else 255 if value > 255 else value
+        else:
+            lookup_red = [round(alpha * value) for value in range(-255, 256)]
+            lookup_green = lookup_red
+            lookup_blue = lookup_red
+            for index in range(len(offsets)):
+                offset = offsets[index]
+                value = frame[offset] + lookup_red[red[index] + 255]
+                frame[offset] = 0 if value < 0 else 255 if value > 255 else value
+                value = frame[offset + 1] + lookup_green[green[index] + 255]
+                frame[offset + 1] = 0 if value < 0 else 255 if value > 255 else value
+                value = frame[offset + 2] + lookup_blue[blue[index] + 255]
+                frame[offset + 2] = 0 if value < 0 else 255 if value > 255 else value
+    return bytes(frame)
+
+
+def _decode_rgb_frame(ffmpeg: Path, path: Path, width: int, height: int) -> bytes:
+    command = [str(ffmpeg), "-v", "error", "-i", str(path.resolve()), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    result = subprocess.run(command, capture_output=True, timeout=60, check=False)
+    if result.returncode != 0 or len(result.stdout) != width * height * 3:
+        raise RenderError(f"cannot decode checkpoint {path}: {result.stderr.decode('utf-8', 'replace')[:500]}")
+    return result.stdout
+
+
+def _encode_additive_forward(ffmpeg: Path, output: Path, states: Sequence[bytes], layers: Sequence[tuple[array, array, array, array]], grouped: Sequence[tuple[int, int]], duration_ms: int, width: int, height: int, fps: int = VIDEO_FPS) -> int:
+    frames = clip_frame_count(duration_ms, fps)
+    command = _ffmpeg_raw_forward_command(ffmpeg, output, frames, width, height, fps)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    assert process.stdin is not None and process.stderr is not None
+    try:
+        for frame_index in range(frames):
+            alphas = [clip_alpha(duration_ms, frame_index, frames, delay, effect_duration) for delay, effect_duration in grouped]
+            process.stdin.write(_compose_additive_frame(states, layers, alphas))
+        process.stdin.close()
+        stderr = process.stderr.read()
+        return_code = process.wait(timeout=240)
+    except Exception:
+        process.kill()
+        process.wait(timeout=10)
+        raise
+    if return_code != 0:
+        raise RenderError(f"FFmpeg VP9 encoding failed for {output.name}: {stderr.decode('utf-8', 'replace').strip()[:1200]}")
+    return frames
+
+
+def _probe_video(ffprobe: Path, path: Path, frames: int, width: int, height: int, fps: int = VIDEO_FPS) -> dict[str, object]:
+    command = [
+        str(ffprobe), "-v", "error", "-count_frames", "-show_entries",
+        "stream=codec_type,codec_name,profile,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_read_frames,color_space,color_primaries,color_transfer,color_range:format=duration,size,bit_rate",
+        "-of", "json", str(path.resolve()),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False, errors="replace", timeout=120)
+    if result.returncode != 0:
+        raise RenderError(f"ffprobe failed for {path.name}: {result.stderr.strip()[:800]}")
+    payload = json.loads(result.stdout)
+    streams = payload.get("streams", [])
+    if len(streams) != 1 or streams[0].get("codec_type") != "video":
+        raise RenderError(f"{path.name}: expected exactly one video stream and no audio, got {streams}")
+    stream = streams[0]
+    fmt = payload.get("format", {})
+    expected_rate = f"{fps}/1"
+    expected_frames = frames
+    expected_native_ms = frames * 1000 / fps
+    duration_ms = float(fmt["duration"]) * 1000
+    checks = [
+        (stream.get("codec_name") == "vp9", f"codec {stream.get('codec_name')}"),
+        (stream.get("width") == width and stream.get("height") == height, f"size {stream.get('width')}x{stream.get('height')}"),
+        (stream.get("pix_fmt") == "yuv420p", f"pixel format {stream.get('pix_fmt')}"),
+        (stream.get("r_frame_rate") == expected_rate and stream.get("avg_frame_rate") == expected_rate, f"rates {stream.get('r_frame_rate')}/{stream.get('avg_frame_rate')}"),
+        (int(stream.get("nb_read_frames", -1)) == expected_frames, f"frame count {stream.get('nb_read_frames')} != {expected_frames}"),
+        (abs(duration_ms - expected_native_ms) < 2.0, f"duration {duration_ms:.3f}ms != {expected_native_ms:.3f}ms"),
+        (stream.get("color_space") == "bt709" and stream.get("color_primaries") == "bt709" and stream.get("color_transfer") == "bt709", f"color tags {stream.get('color_space')}/{stream.get('color_primaries')}/{stream.get('color_transfer')}"),
+        (path.stat().st_size == int(fmt["size"]), "container size mismatch"),
+    ]
+    failed = [message for ok, message in checks if not ok]
+    if failed:
+        raise RenderError(f"{path.name}: invalid VP9 clip: {'; '.join(failed)}")
+    return {
+        "codec": stream["codec_name"], "profile": stream.get("profile"), "pixelFormat": stream["pix_fmt"], "width": stream["width"], "height": stream["height"],
+        "rFrameRate": stream["r_frame_rate"], "avgFrameRate": stream["avg_frame_rate"], "frames": expected_frames, "durationMs": round(duration_ms, 3),
+        "bytes": path.stat().st_size, "colorSpace": stream.get("color_space"), "colorRange": stream.get("color_range"),
+    }
+
+
+def _decoded_frame_hashes(ffmpeg: Path, path: Path) -> list[str]:
+    result = subprocess.run([str(ffmpeg), "-v", "error", "-i", str(path.resolve()), "-map", "0:v:0", "-f", "framemd5", "-"], capture_output=True, text=True, check=False, errors="replace", timeout=120)
+    if result.returncode != 0:
+        raise RenderError(f"cannot decode {path.name} for reverse audit: {result.stderr.strip()[:800]}")
+    return [line.rsplit(",", 1)[-1].strip() for line in result.stdout.splitlines() if line and not line.startswith("#")]
+
+
+def generate_deck_clips(ffmpeg: Path, ffprobe: Path, deck_id: str, deck_dir: Path, presentation: PresentationInfo, frame_paths: Mapping[tuple[int, str], str], work: Path, work_files: set[Path], only_groups: set[tuple[int, int]] | None = None) -> list[dict[str, object]]:
+    records: list[dict[str, object]] = []
+    for slide in presentation.slides:
+        for group_index, group in enumerate(slide.groups):
+            if only_groups is not None and (slide.number, group_index) not in only_groups:
+                continue
+            batches = group_delay_batches(group)
+            if not batches:
+                raise RenderError(f"{deck_id} {slide.id}-group-{group_index + 1}: a click group without fade batches")
+            duration_ms = clip_duration_ms(group)
+            frames = clip_frame_count(duration_ms)
+            base_name = clip_base_name(slide.number, group_index)
+            forward_rel, reverse_rel = base_name + "-forward.webm", base_name + "-reverse.webm"
+            forward_path, reverse_path = deck_dir / forward_rel, deck_dir / reverse_rel
+            forward_path.parent.mkdir(parents=True, exist_ok=True)
+            checkpoint_rels = [frame_paths[(slide.number, _group_start_key(slide, group_index))]]
+            checkpoint_rels.extend(frame_paths[(slide.number, _state_key(group_index, delay))] for delay, _duration in batches)
+            checkpoints = [deck_dir / relative for relative in checkpoint_rels]
+            if len(batches) == 1:
+                delay_ms, effect_duration_ms = batches[0]
+                sprite = work / f"{deck_id}-sprite-{slide.number:03d}-{group_index + 1:03d}.png"
+                work_files.add(sprite)
+                _run_tool_command(_ffmpeg_sprite_command(ffmpeg, checkpoints[0], checkpoints[1], sprite), f"FFmpeg sprite extraction for {base_name}")
+                command = _ffmpeg_overlay_forward_command(ffmpeg, checkpoints[0], sprite, forward_path, duration_ms, delay_ms, effect_duration_ms)
+                method = "ffmpeg-changed-region-rgba-overlay-fade"
+                _run_tool_command(command, f"FFmpeg forward clip encoding for {base_name}", timeout=240)
+            else:
+                rgb_states = [_decode_rgb_frame(ffmpeg, path, presentation.width, presentation.height) for path in checkpoints]
+                layers = [_delta_layer(rgb_states[index - 1], rgb_states[index]) for index in range(1, len(rgb_states))]
+                _encode_additive_forward(ffmpeg, forward_path, rgb_states, layers, batches, duration_ms, presentation.width, presentation.height)
+                method = "per-pixel-additive-delta-temporal-compositing"
+            _run_tool_command(_ffmpeg_reverse_command(ffmpeg, forward_path, reverse_path, frames), f"FFmpeg reverse clip encoding for {base_name}", timeout=240)
+            forward_probe = _probe_video(ffprobe, forward_path, frames, presentation.width, presentation.height)
+            reverse_probe = _probe_video(ffprobe, reverse_path, frames, presentation.width, presentation.height)
+            forward_hashes = _decoded_frame_hashes(ffmpeg, forward_path)
+            reverse_hashes = _decoded_frame_hashes(ffmpeg, reverse_path)
+            if len(forward_hashes) != frames or reverse_hashes != forward_hashes[::-1]:
+                raise RenderError(f"{base_name}: reverse clip is not the exact per-frame reversal of forward")
+            records.append(
+                {
+                    "id": f"slide-{slide.number}-group-{group_index + 1}",
+                    "forward": forward_rel,
+                    "reverse": reverse_rel,
+                    "durationMs": duration_ms,
+                    "frameCount": frames,
+                    "nativeDurationMs": round(frames * 1000 / VIDEO_FPS, 3),
+                    "batches": [{"delayMs": delay, "durationMs": effect_duration} for delay, effect_duration in batches],
+                    "composition": method,
+                    "reverseMatchesForwardReversed": True,
+                    "forwardProbe": forward_probe,
+                    "reverseProbe": reverse_probe,
+                }
+            )
+    return records
+
+
 def build(
     catalog_path: Path,
     output: Path,
@@ -1009,11 +1369,17 @@ def build(
     soffice: str | Path | None = None,
     pdftocairo: str | Path | None = None,
     cwebp: str | Path | None = None,
+    ffmpeg: str | Path | None = None,
+    ffprobe: str | Path | None = None,
 ) -> dict[str, object]:
     decks = load_catalog(catalog_path)
     presentations = [parse_presentation(deck.path) for deck in decks]
     fonts = [font_report(presentation.fonts) for presentation in presentations]
     cwebp_tool = _find_cwebp(repo_root, cwebp)
+    ffmpeg_tool = _find_ffmpeg(repo_root, ffmpeg)
+    ffprobe_tool = _find_ffprobe(repo_root, ffprobe)
+    ffmpeg_version = _tool_version_line(ffmpeg_tool)
+    ffprobe_version = _tool_version_line(ffprobe_tool)
     requested = renderer or os.environ.get("COURSEWARE_RENDERER", "auto")
     if requested not in {"auto", "powerpoint", "libreoffice"}:
         raise ToolUnavailableError(f"unknown renderer {requested!r}; expected auto, powerpoint, or libreoffice")
@@ -1061,6 +1427,7 @@ def build(
     try:
         work_files.update({work})
         deck_reports: list[dict[str, object]] = []
+        all_clip_records: list[dict[str, object]] = []
         powerpoint_version = "unknown"
         catalog_document = build_catalog_document(decks, presentations, fonts)
         for deck, presentation, font_info in zip(decks, presentations, fonts):
@@ -1104,6 +1471,12 @@ def build(
             manifest_path = deck_dir / "manifest.js"
             _write_text(manifest_path, manifest_javascript(manifest))
             generated.append(f"{deck.id}/manifest.js")
+            clip_records = generate_deck_clips(ffmpeg_tool, ffprobe_tool, deck.id, deck_dir, presentation, frame_paths, work, work_files)
+            all_clip_records.extend(clip_records)
+            for clip in clip_records:
+                generated.append(f"{deck.id}/{clip['forward']}")
+                generated.append(f"{deck.id}/{clip['reverse']}")
+            clip_bytes = sum(int(clip[key]["bytes"]) for clip in clip_records for key in ("forwardProbe", "reverseProbe"))
             effect_count = sum(len(group.effects) for slide in presentation.slides for group in slide.groups)
             deck_reports.append(
                 {
@@ -1121,7 +1494,11 @@ def build(
                     "frameBytes": frame_bytes,
                     "thumbnailBytes": thumbnail.stat().st_size,
                     "manifestBytes": manifest_path.stat().st_size,
-                    "deckBytes": frame_bytes + thumbnail.stat().st_size + manifest_path.stat().st_size,
+                    "clipCount": len(clip_records) * 2,
+                    "clipForwardFrames": sum(int(clip["frameCount"]) for clip in clip_records),
+                    "clipBytes": clip_bytes,
+                    "deckBytes": frame_bytes + thumbnail.stat().st_size + manifest_path.stat().st_size + clip_bytes,
+                    "clips": clip_records,
                     "frames": [
                         {"path": f"{deck.id}/{relative}", "bytes": (deck_dir / relative).stat().st_size}
                         for relative in owners
@@ -1132,10 +1509,23 @@ def build(
         generated.append("catalog.js")
         catalog_bytes = (output / "catalog.js").stat().st_size
         manifest_bytes = sum(int(deck["manifestBytes"]) for deck in deck_reports)
+        clip_bytes = sum(int(deck["clipBytes"]) for deck in deck_reports)
+        forward_frames = sum(int(deck["clipForwardFrames"]) for deck in deck_reports)
         report = {
             "schema": 1,
             "renderer": dict(renderer_record, version=powerpoint_version) if backend == "powerpoint" else renderer_record,
             "encoder": {"name": "cwebp", "path": cwebp_tool.relative_to(repo_root).as_posix() if cwebp_tool.is_relative_to(repo_root) else str(cwebp_tool), "version": encoder_version, "lossless": True, "method": 0, "effort": 9, "chunk": "VP8L"},
+            "video": {
+                "ffmpeg": {"path": ffmpeg_tool.relative_to(repo_root).as_posix() if ffmpeg_tool.is_relative_to(repo_root) else str(ffmpeg_tool), "version": ffmpeg_version},
+                "ffprobe": {"path": ffprobe_tool.relative_to(repo_root).as_posix() if ffprobe_tool.is_relative_to(repo_root) else str(ffprobe_tool), "version": ffprobe_version},
+                "container": "webm", "codec": "vp9", "encoder": "libvpx-vp9", "profile": "Profile 0", "pixelFormat": "yuv420p", "width": OUTPUT_WIDTH, "height": 1080,
+                "frameRate": "30/1", "fps": VIDEO_FPS, "lossless": True, "bitRate": 0, "gop": VIDEO_GOP, "audio": False,
+                "colorSpace": "bt709", "colorPrimaries": "bt709", "colorTransfer": "bt709", "colorRange": "tv",
+                "composition": {"singleDelayBatch": "FFmpeg per-pixel checkpoint-difference RGBA sprite with native fade alpha and overlay", "multipleDelayBatches": "per-pixel additive checkpoint-delta interpolation with independent delay/duration alpha and FFmpeg libvpx-vp9 encoding"},
+                "reverse": "FFmpeg reverse filter re-encode; decoded frame hashes verified equal to reversed forward hashes",
+                "timing": "logical durationMs is preserved in manifest; N=round_half_up(durationMs*30/1000) CFR frames sample alpha at t=k*durationMs/(N-1) on [0,durationMs], so native duty N/30 differs by at most half a frame and WebM timestamps round to milliseconds",
+                "forwardClips": len(all_clip_records), "reverseClips": len(all_clip_records), "forwardFrames": forward_frames, "reverseFrames": forward_frames, "totalBytes": clip_bytes,
+            },
             "totals": {
                 "decks": len(decks),
                 "slides": sum(len(p.slides) for p in presentations),
@@ -1146,12 +1536,17 @@ def build(
                 "thumbnailBytes": sum(int(d["thumbnailBytes"]) for d in deck_reports),
                 "manifestBytes": manifest_bytes,
                 "catalogBytes": catalog_bytes,
+                "clipFiles": len(all_clip_records) * 2,
+                "clipForwardFrames": forward_frames,
+                "clipReverseFrames": forward_frames,
+                "clipBytes": clip_bytes,
                 "totalBytes": sum(int(d["deckBytes"]) for d in deck_reports) + catalog_bytes,
             },
             "decks": deck_reports,
             "limitations": [
                 "Only whole-shape entrance fades with style.visibility=visible and page fade transitions are accepted; other effects fail explicitly.",
-                "Frames capture visibility checkpoints at each distinct group delay; intermediate opacity is not rasterised. The player animates between checkpoints with the recorded durations.",
+                "Static frames capture visibility checkpoints only; temporal opacity lives in the VP9 clips. Single-batch groups use native RGBA fade. Multi-batch groups use independent per-pixel checkpoint-delta interpolation for every delay/duration; overlapping nested layers follow the additive checkpoint-delta model rather than re-rasterising source shape opacity.",
+                "Clip durationMs is the exact logical max(delayMs+durationMs). CFR30 frame count is nearest-frame quantisation, so native N/30 duration differs by at most half a frame; reverse has the same frames in exact reverse order.",
                 "Charts are rasterised as whole objects by the selected renderer; workbook recalculation is not performed.",
             ],
         }
@@ -1179,13 +1574,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--soffice", type=Path, default=None, help="LibreOffice soffice executable or installation stub (env COURSEWARE_SOFFICE); .exe resolves to sibling console .com")
     parser.add_argument("--pdftocairo", type=Path, default=None, help="Poppler pdftocairo executable (env COURSEWARE_PDFTOCAIRO)")
     parser.add_argument("--cwebp", type=Path, default=None, help="external libwebp encoder cwebp executable (env COURSEWARE_CWEBP)")
+    parser.add_argument("--ffmpeg", type=Path, default=None, help="external FFmpeg executable for VP9 clips (env COURSEWARE_FFMPEG; default PATH or build/tools/ffmpeg)")
+    parser.add_argument("--ffprobe", type=Path, default=None, help="external FFprobe executable for clip validation (env COURSEWARE_FFPROBE; default PATH or build/tools/ffmpeg)")
     arguments = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[1]
     requested = arguments.renderer or os.environ.get("COURSEWARE_RENDERER", "auto")
     if requested not in {"auto", "powerpoint", "libreoffice"}:
         parser.error(f"invalid COURSEWARE_RENDERER {requested!r}")
     try:
-        report = build(arguments.catalog, arguments.output, repo_root, requested, arguments.soffice, arguments.pdftocairo, arguments.cwebp)
+        report = build(arguments.catalog, arguments.output, repo_root, requested, arguments.soffice, arguments.pdftocairo, arguments.cwebp, arguments.ffmpeg, arguments.ffprobe)
     except CoursewareError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -1197,11 +1594,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"LibreOffice: {renderer['soffice']['path']} ({renderer['soffice']['version']})")
         print(f"Poppler: {renderer['poppler']['path']} ({renderer['poppler']['version']})")
     print(f"Encoder: {report['encoder']['version']} (lossless VP8L) [{report['encoder']['path']}]")
+    video = report["video"]
+    print(f"Video: FFmpeg {video['ffmpeg']['version']} / {video['codec']} {video['profile']} {video['pixelFormat']} {video['frameRate']} lossless={video['lossless']} gop={video['gop']} bt709 [{video['ffmpeg']['path']}]")
+    print(f"Clips: {video['forwardClips']} forward + {video['reverseClips']} reverse ({video['forwardFrames']} forward frames + {video['reverseFrames']} reverse frames), {video['totalBytes']} bytes")
     for deck in report["decks"]:
         font_text = ", ".join(f"{f['name']} [{f['status']}" + (f" -> {f['replacement']}" if f.get("replacement") else "") + "]" for f in deck["fonts"])
-        print(f"{deck['id']}: {deck['width']}x{deck['height']}, {deck['slideCount']} slides, {deck['clickGroupCount']} click groups, {deck['effectCount']} effects, {deck['frameCount']} unique frames ({deck['frameBytes']} bytes), thumbnail {deck['thumbnailBytes']} bytes; fonts: {font_text}")
-    print(f"Total: {totals['uniqueFrames']} unique frames, {totals['frameBytes']} frame bytes, {totals['thumbnailBytes']} thumbnail bytes")
-    print(f"Deliverable assets: {totals['totalBytes']} bytes including catalog/manifests ({totals['catalogBytes']} + {totals['manifestBytes']})")
+        print(f"{deck['id']}: {deck['width']}x{deck['height']}, {deck['slideCount']} slides, {deck['clickGroupCount']} click groups, {deck['effectCount']} effects, {deck['frameCount']} unique frames ({deck['frameBytes']} bytes), thumbnail {deck['thumbnailBytes']} bytes, clips {deck['clipCount']} ({deck['clipBytes']} bytes); fonts: {font_text}")
+    print(f"Total: {totals['uniqueFrames']} unique frames, {totals['frameBytes']} frame bytes, {totals['thumbnailBytes']} thumbnail bytes, {totals['clipFiles']} clips ({totals['clipBytes']} bytes)")
+    print(f"Deliverable assets: {totals['totalBytes']} bytes including clips, catalog/manifests ({totals['catalogBytes']} + {totals['manifestBytes']})")
     print(f"Report: {arguments.output / REPORT_NAME}")
     return 0
 

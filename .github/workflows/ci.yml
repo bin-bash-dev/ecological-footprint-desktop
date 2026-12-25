@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin"
+          export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PWD/build/tools/ffmpeg/ffmpeg-9.1-full_build/bin"
           python -c "import sys; print(sys.executable); assert 'libreoffice' not in sys.executable.lower()"
           python scripts/prepare_frontend.py --renderer libreoffice
           go tool mygo build -platform windows/amd64 -skip-installer -max-size 256 -version 0.0.0-ci

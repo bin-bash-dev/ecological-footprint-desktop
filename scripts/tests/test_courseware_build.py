@@ -17,7 +17,16 @@ from scripts.courseware_build import (  # noqa: E402
     CatalogDeck,
     ToolUnavailableError,
     UnsupportedEffectError,
+    _compose_additive_frame,
+    _delta_layer,
+    _ffmpeg_fade_frames,
+    _ffmpeg_overlay_forward_command,
+    _ffmpeg_raw_forward_command,
+    _ffmpeg_reverse_command,
+    _ffmpeg_sprite_command,
     _find_cwebp,
+    _find_ffmpeg,
+    _find_ffprobe,
     _find_pdftocairo,
     _find_soffice,
     _pdftocairo_command,
@@ -28,7 +37,11 @@ from scripts.courseware_build import (  # noqa: E402
     build_manifest,
     catalog_javascript,
     choose_renderer,
+    clip_alpha,
+    clip_duration_ms,
+    clip_frame_count,
     font_report,
+    group_delay_batches,
     load_catalog,
     manifest_javascript,
     parse_presentation,
@@ -192,6 +205,10 @@ class CoursewareBuildTests(unittest.TestCase):
         self.assertEqual([segment["frame"] for segment in segments_one], ["frames/slide-001-001.webp"] * 3)
         self.assertEqual([(segment["delayMs"], segment["durationMs"]) for segment in segments_two], [(0, 450), (120, 300)])
         self.assertEqual([segment["frame"] for segment in segments_two], ["frames/slide-001-002.webp", "frames/slide-001-003.webp"])
+        clip_one, clip_two = first["groups"][0]["clip"], first["groups"][1]["clip"]
+        self.assertEqual(list(clip_one), ["forward", "reverse", "durationMs", "startFrame", "endFrame"])
+        self.assertEqual(clip_one, {"forward": "clips/slide-001-group-001-forward.webm", "reverse": "clips/slide-001-group-001-reverse.webm", "durationMs": 450, "startFrame": "frames/slide-001-000.webp", "endFrame": "frames/slide-001-001.webp"})
+        self.assertEqual(clip_two, {"forward": "clips/slide-001-group-002-forward.webm", "reverse": "clips/slide-001-group-002-reverse.webm", "durationMs": 450, "startFrame": "frames/slide-001-001.webp", "endFrame": "frames/slide-001-003.webp"})
         self.assertEqual(second["groups"], [])
         self.assertEqual(second["initialFrame"], "frames/slide-002-000.webp")
         json.dumps(manifest, ensure_ascii=False)
@@ -348,6 +365,97 @@ class CoursewareBuildTests(unittest.TestCase):
             visible_kinds[int(nv.attrib["id"])] = kind
         self.assertEqual(visible_kinds, {2: "sp", 5: "sp", 6: "graphicFrame", 7: "sp"})
 
+    def test_ffmpeg_and_ffprobe_explicit_overrides_and_missing_fail(self) -> None:
+        ffmpeg = self.temp_dir / "my-ffmpeg.exe"
+        ffprobe = self.temp_dir / "my-ffprobe.exe"
+        ffmpeg.write_bytes(b"")
+        ffprobe.write_bytes(b"")
+        self.assertEqual(_find_ffmpeg(ROOT, ffmpeg), ffmpeg.resolve())
+        self.assertEqual(_find_ffprobe(ROOT, ffprobe), ffprobe.resolve())
+        with self.assertRaises(ToolUnavailableError) as missing_ffmpeg:
+            _find_ffmpeg(ROOT, self.temp_dir / "missing-ffmpeg.exe")
+        self.assertIn("COURSEWARE_FFMPEG", str(missing_ffmpeg.exception))
+        with self.assertRaises(ToolUnavailableError) as missing_probe:
+            _find_ffprobe(ROOT, self.temp_dir / "missing-ffprobe.exe")
+        self.assertIn("COURSEWARE_FFPROBE", str(missing_probe.exception))
+
+    def test_clip_frame_quantisation_has_zero_first_and_one_last_alpha(self) -> None:
+        expected = {450: 14, 770: 23, 690: 21, 850: 26, 1100: 33, 650: 20, 1210: 36}
+        self.assertEqual({duration: clip_frame_count(duration) for duration in expected}, expected)
+        self.assertEqual(_ffmpeg_fade_frames(450, 0, 450), (14, 0, 13))
+        for duration in expected:
+            frames = clip_frame_count(duration)
+            self.assertEqual(clip_alpha(duration, 0, frames, 0, 450), 0.0)
+            self.assertEqual(clip_alpha(duration, frames - 1, frames, duration - 450, 450), 1.0)
+            self.assertAlmostEqual(clip_alpha(duration, frames - 1, frames, 0, 450), 1.0)
+        self.assertAlmostEqual(clip_alpha(1210, 7, 36, 0, 450), (7 * 1210 / 35) / 450, places=12)
+        self.assertAlmostEqual(clip_alpha(1210, 7, 36, 200, 450), (7 * 1210 / 35 - 200) / 450, places=12)
+        self.assertEqual(clip_alpha(1210, 7, 36, 400, 450), 0.0)
+
+    def test_ffmpeg_native_forward_sprite_and_reverse_command_construction(self) -> None:
+        ffmpeg = Path(r"C:\portable-tools\ffmpeg.exe")
+        before, after, sprite, output = self.temp_dir / "before.webp", self.temp_dir / "after.webp", self.temp_dir / "sprite.png", self.temp_dir / "forward.webm"
+        sprite_command = _ffmpeg_sprite_command(ffmpeg, before, after, sprite)
+        sprite_text = " ".join(sprite_command)
+        self.assertEqual(sprite_command[0], str(ffmpeg))
+        for token in ("blend=all_expr='if(eq(A,B),0,255)'", "format=gbrp", "geq=r=", "alphamerge", "-pix_fmt rgba"):
+            self.assertIn(token, sprite_text)
+        self.assertEqual(sprite_command[-1], str(sprite.resolve()))
+        forward = _ffmpeg_overlay_forward_command(ffmpeg, before, sprite, output, 450)
+        graph = forward[forward.index("-filter_complex") + 1]
+        self.assertIn("fade=t=in:start_frame=0:nb_frames=13:alpha=1", graph)
+        self.assertIn("overlay=format=rgb:shortest=1", graph)
+        self.assertIn("scale=out_color_matrix=bt709:out_range=tv", graph)
+        self.assertIn("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", graph)
+        self.assertEqual(forward[forward.index("-frames:v") + 1], "14")
+        self.assertEqual(forward[forward.index("-c:v") + 1], "libvpx-vp9")
+        self.assertEqual(forward[forward.index("-lossless") + 1], "1")
+        self.assertEqual(forward[forward.index("-b:v") + 1], "0")
+        self.assertEqual(forward[forward.index("-g") + 1], "6")
+        self.assertEqual(forward[forward.index("-r") + 1], "30")
+        self.assertEqual(forward[forward.index("-pix_fmt") + 1], "yuv420p")
+        for option in ("-an", "-row-mt", "-colorspace", "-color_primaries", "-color_trc", "-color_range"):
+            self.assertIn(option, forward)
+        self.assertEqual(forward[forward.index("-colorspace") + 1], "bt709")
+        self.assertNotIn("powerpoint", " ".join(forward).lower())
+
+    def test_ffmpeg_additive_raw_encoder_and_reverse_commands(self) -> None:
+        ffmpeg = Path(r"C:\portable-tools\ffmpeg.exe")
+        output, reverse = self.temp_dir / "raw-forward.webm", self.temp_dir / "reverse.webm"
+        raw_command = _ffmpeg_raw_forward_command(ffmpeg, output, 36, 1920, 1080)
+        for pair in (("-f", "rawvideo"), ("-pix_fmt", "rgb24"), ("-video_size", "1920x1080"), ("-framerate", "30"), ("-i", "pipe:0"), ("-frames:v", "36"), ("-c:v", "libvpx-vp9"), ("-lossless", "1"), ("-b:v", "0"), ("-g", "6"), ("-r", "30")):
+            position = raw_command.index(pair[0])
+            self.assertEqual(raw_command[position + 1], pair[1])
+        last_pix_fmt = len(raw_command) - 1 - raw_command[::-1].index("-pix_fmt")
+        self.assertEqual(raw_command[last_pix_fmt + 1], "yuv420p")
+        self.assertIn("scale=out_color_matrix=bt709:out_range=tv", raw_command[raw_command.index("-vf") + 1])
+        self.assertIn("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", raw_command[raw_command.index("-vf") + 1])
+        self.assertIn("-an", raw_command)
+        reverse_command = _ffmpeg_reverse_command(ffmpeg, output, reverse, 36)
+        graph = reverse_command[reverse_command.index("-filter_complex") + 1]
+        self.assertIn("[0:v]reverse", graph)
+        self.assertIn("color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", graph)
+        self.assertEqual(reverse_command[reverse_command.index("-frames:v") + 1], "36")
+        self.assertEqual(reverse_command[reverse_command.index("-c:v") + 1], "libvpx-vp9")
+        self.assertEqual(reverse_command[reverse_command.index("-lossless") + 1], "1")
+        self.assertEqual(reverse_command[reverse_command.index("-g") + 1], "6")
+        self.assertIn("-an", reverse_command)
+
+    def test_additive_compositor_handles_overlapping_deltas_independently(self) -> None:
+        s0 = bytes([100, 100, 100])
+        s1 = bytes([200, 150, 100])
+        s2 = bytes([150, 130, 180])
+        states = [s0, s1, s2]
+        layers = [_delta_layer(s0, s1), _delta_layer(s1, s2)]
+        self.assertEqual(len(layers[0][0]), 1)
+        self.assertEqual(len(layers[1][0]), 1)
+        self.assertEqual(_compose_additive_frame(states, layers, [0.0, 0.0]), s0)
+        self.assertEqual(_compose_additive_frame(states, layers, [0.5, 0.25]), bytes([138, 120, 120]))
+        self.assertEqual(_compose_additive_frame(states, layers, [1.0, 0.0]), s1)
+        self.assertEqual(_compose_additive_frame(states, layers, [1.0, 1.0]), s2)
+        clamped = _delta_layer(bytes([0, 250, 10]), bytes([255, 0, 20]))
+        self.assertEqual(_compose_additive_frame([bytes([0, 250, 10]), bytes([255, 0, 20])], [clamped], [1.0]), bytes([255, 0, 20]))
+
     def _assert_unsupported(self, path: Path, *fragments: str) -> None:
         with self.assertRaises(UnsupportedEffectError) as caught:
             parse_presentation(path)
@@ -393,6 +501,36 @@ class CoursewareBuildTests(unittest.TestCase):
         self.assertEqual(font_report(parsed[0].fonts), [{"name": "Noto Sans CJK SC", "status": "substituted", "replacement": "Noto Sans SC"}])
         self.assertEqual(font_report(parsed[1].fonts), [{"name": "微软雅黑", "status": "available"}])
         self.assertEqual(sum(len(plan_render_tasks(slide)) for item in parsed for slide in item.slides), 41)
+        expected_durations = [
+            [450] * 13,
+            [770, 690, 850, 1100, 650, 1210, 450],
+        ]
+        expected_batches = [
+            [1] * 13,
+            [3, 3, 3, 4, 2, 5, 1],
+        ]
+        for index, presentation in enumerate(parsed):
+            groups = [group for slide in presentation.slides for group in slide.groups]
+            self.assertEqual([clip_duration_ms(group) for group in groups], expected_durations[index])
+            self.assertEqual([len(group_delay_batches(group)) for group in groups], expected_batches[index])
+            tasks = [task for slide in presentation.slides for task in plan_render_tasks(slide)]
+            hashes = {(task.slide_number, task.key): f"{task.slide_number}-{task.key}" for task in tasks}
+            frame_paths, _owners = assign_frame_paths(tasks, hashes)
+            manifest = build_manifest(decks[index], presentation, frame_paths)
+            encoded_clips = [group["clip"] for slide in manifest["slides"] for group in slide["groups"]]
+            self.assertEqual(len(encoded_clips), len(expected_durations[index]))
+            for slide in presentation.slides:
+                for group_index, group in enumerate(slide.groups):
+                    encoded_clip = manifest["slides"][slide.number - 1]["groups"][group_index]["clip"]
+                    base_name = f"clips/slide-{slide.number:03d}-group-{group_index + 1:03d}"
+                    self.assertEqual(encoded_clip["forward"], base_name + "-forward.webm")
+                    self.assertEqual(encoded_clip["reverse"], base_name + "-reverse.webm")
+                    position = sum(len(other.groups) for other in presentation.slides[:slide.number - 1]) + group_index
+                    self.assertEqual(encoded_clip["durationMs"], expected_durations[index][position])
+                    start_key = "initial" if group_index == 0 else f"group-{group_index - 1}-delay-{max(e.delay_ms for e in slide.groups[group_index - 1].effects)}"
+                    self.assertEqual(encoded_clip["startFrame"], frame_paths[(slide.number, start_key)])
+                    self.assertEqual(encoded_clip["endFrame"], frame_paths[(slide.number, f"group-{group_index}-delay-{max(e.delay_ms for e in group.effects)}")])
+        self.assertEqual(sum(clip_frame_count(value) for values in expected_durations for value in values), 355)
 
 
 if __name__ == "__main__":

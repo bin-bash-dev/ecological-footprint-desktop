@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin"
+          export PATH="$PATH:$PWD/build/tools/libreoffice/program:$PWD/build/tools/poppler/poppler-26.09.0/Library/bin:$PWD/build/tools/libwebp/libwebp-1.6.0-windows-x64/bin:$PWD/build/tools/ffmpeg/ffmpeg-9.1-full_build/bin"
           python -c "import sys; print(sys.executable); assert 'libreoffice' not in sys.executable.lower()"
           python scripts/prepare_frontend.py --renderer libreoffice
       - name: Build the single Windows executable
@@ -121,7 +121,7 @@ jobs:
           - Windows 10/11 64 位便携版，所有计算器与课件资源均嵌入 exe。
           - 上游 ecological-footprint：{os.environ['UPSTREAM_VERSION']} (`{os.environ['UPSTREAM_SHA']}`)。
           - 需要可用的 Microsoft Edge WebView2 Runtime；无需 Office、Node、Python 或 Go。
-          - 保留两份课件的逐步淡入动画，支持键盘、自动播放与全屏。
+          - 两份课件按 20 个点击组内嵌正反向视频，点击播放、回退倒放，支持直接切换、自动播放与全屏。
           - 本版本未进行代码签名；Windows 10 尚未实机验证。
 
           运行前请核对 `.sha256` 文件。

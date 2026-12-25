@@ -23,11 +23,17 @@ TOOLS = {
         "archive": "poppler.zip",
         "binary": "poppler-26.09.0/Library/bin/pdftocairo.exe",
     },
-    "libwebp": {
+   "libwebp": {
         "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0-windows-x64.zip",
         "sha256": "48886f506b21f62e4661f0f4cbfca19800897c385128e8902542d29a950c93f1",
         "archive": "libwebp.zip",
-        "binary": "libwebp-1.6.0-windows-x64/bin/cwebp.exe",
+       "binary": "libwebp-1.6.0-windows-x64/bin/cwebp.exe",
+   },
+    "ffmpeg": {
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip",
+        "sha256": "f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48",
+        "archive": "ffmpeg.zip",
+        "binary": "ffmpeg-9.1-full_build/bin/ffmpeg.exe",
     },
 }
 
@@ -116,6 +122,8 @@ def main():
                 ], check=True)
         if not binary.exists():
             raise RuntimeError(f"expected tool was not installed: {binary}")
+        if name == "ffmpeg" and not (binary.parent / "ffprobe.exe").exists():
+            raise RuntimeError(f"ffprobe.exe is missing beside {binary}")
         result[name] = str(binary)
     result["notoSansSC"] = install_noto_font(downloads)
     print(json.dumps(result, ensure_ascii=False))
