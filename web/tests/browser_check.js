@@ -76,7 +76,7 @@ async function main() {
   try {
     const tab = await browser.openPage();
     await probe.install(tab);
-    const LIGHT = [{ name: 'prefers-color-scheme', value: 'light' }];
+    const LIGHT = [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'no-preference' }];
     await tab.setMedia(LIGHT);
     const shot = (name) => tab.screenshot(path.join(artifactsDir, name + '.png'));
     const position = () => tab.evaluate(POSITION);
@@ -91,7 +91,17 @@ async function main() {
     const pressDuring = (file, minMs, code) => tab.evaluate(`__probe.pressDuring(${JSON.stringify(file)}, ${minMs}, ${JSON.stringify(code)})`);
     const pickDeck = (id) => tab.evaluate(`(() => { const s = document.querySelector('#deck-select'); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event('change')); })()`);
     const errorShown = () => tab.waitFor('!document.querySelector("#stage-error").hidden');
-    const check = async (name, body) => { await body(); passed.push(name); console.log('✔ ' + name); };
+    const check = async (name, body) => {
+      try {
+        await body();
+        passed.push(name);
+        console.log('✔ ' + name);
+      } catch (error) {
+        console.error('BROWSER_FAILURE', name, await tab.evaluate('JSON.stringify({position:document.querySelector("#position").textContent,paints:window.__probe.paints.slice(-5),videos:Array.from(document.querySelectorAll("video")).map(v=>({src:v.src,time:v.currentTime,duration:v.duration,paused:v.paused,ready:v.readyState}))})'));
+        await shot('failure-' + name.replace(/[^a-zA-Z0-9_-]+/g, '-'));
+        throw error;
+      }
+    };
 
     for (const [width, height] of [[1366, 768], [1920, 1080]]) {
       const size = width + 'x' + height;
@@ -140,7 +150,8 @@ async function main() {
       await tab.click('#steps'); await tab.click('#pips');
       await sleep(100);
       assert.equal(await position(), '2|步骤 0 / 2');
-      await tab.click('#next'); await sleep(100); await tab.click('#next'); await sleep(100);
+      await tab.click('#next'); await sleep(100);
+      await tab.click('#next'); await sleep(100);
       await reach('2|步骤 1 / 2');
       await tab.click('#previous'); await reach('2|步骤 0 / 2'); await settled();
       await tab.press('Space'); await reach('2|步骤 1 / 2');
