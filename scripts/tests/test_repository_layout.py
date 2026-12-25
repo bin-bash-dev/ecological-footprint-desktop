@@ -13,6 +13,7 @@ class RepositoryLayoutTests(unittest.TestCase):
         self.assertFalse((ROOT / "vendor").exists())
         modules = (ROOT / ".gitmodules").read_text(encoding="utf-8")
         self.assertIn("path = upstream/ecological-footprint", modules)
+        self.assertEqual(json.loads((ROOT / "mygo.json").read_text(encoding="utf-8"))["main"], "./desktop")
 
     def test_ci_uses_the_verified_go_baseline(self):
         self.assertIn("go 1.27.3", (ROOT / "go.mod").read_text(encoding="utf-8"))
